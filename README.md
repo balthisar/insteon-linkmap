@@ -2,7 +2,9 @@
 
 A read-only web view of an [insteon-mqtt](https://github.com/TD22057/insteon-mqtt)
 configuration tree: device databases, controller/responder links, scenes, and
-the issues the link map can detect.
+the issues the link map can detect. It reads any directory that follows that
+layout — point it at one with `CONFIG_ROOT`; no insteon-mqtt installation is
+required.
 
 ![Link map](docs/viewer.png)
 
@@ -16,14 +18,30 @@ curated commands are planned for later versions.
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e ".[dev]"
 
-CONFIG_ROOT=/Users/me/Development/insteon-mqtt \
+CONFIG_ROOT=./sample-config \
   .venv/bin/insteon-linkmap --host 127.0.0.1 --port 8080
 ```
 
 Open <http://127.0.0.1:8080/>.
 
-`CONFIG_ROOT` is the directory containing `config.yaml`. The app never writes
-to it.
+`CONFIG_ROOT` is the directory containing `config.yaml`, and is also the base
+for the paths inside that file. `./sample-config/` is the local development
+location and is gitignored. Any directory works; `--config-root DIR` is the
+flag equivalent of the environment variable. The app never writes to the tree.
+
+### The configuration directory
+
+```text
+sample-config/
+├── config.yaml
+├── scenes.yaml
+└── data/
+    ├── <modem address>.json    # the file with an "entries" list
+    └── <device address>.json
+```
+
+`data/` must contain the modem database. `scenes.yaml` is optional. The JSON
+files are the device link databases; nothing else is read.
 
 ### Container-style layout
 
@@ -41,8 +59,8 @@ Absolute paths beginning with `/config` are remapped under `CONFIG_ROOT`:
 | Config value | `CONFIG_ROOT` | Resolved |
 |---|---|---|
 | `/config/data` | `/config` | `/config/data` |
-| `/config/data` | `/Users/me/insteon-mqtt` | `/Users/me/insteon-mqtt/data` |
-| `data` | `/config` | `/config/data` |
+| `/config/data` | `./sample-config` | `./sample-config/data` |
+| `data` | `./sample-config` | `./sample-config/data` |
 
 Overrides for tests or unusual layouts:
 
@@ -104,8 +122,9 @@ Every request is subject to the IP check.
 .venv/bin/python -m pytest
 ```
 
-The fixtures under `tests/fixtures/site` are synthetic and contain no real
-installation data.
+The suite is hermetic: it reads `tests/fixtures/site` and never touches
+`./sample-config/`. The fixtures are synthetic and contain no real installation
+data.
 
 ## Roadmap
 

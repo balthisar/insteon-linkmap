@@ -6,7 +6,7 @@ For local development the same tree usually lives somewhere else, so
 ``config.yaml`` are remapped under that root.
 
     CONFIG_ROOT=/config                  # container / production
-    CONFIG_ROOT=/path/to/insteon-mqtt    # local development
+    CONFIG_ROOT=/path/to/site            # local development
 
 ``CONFIG_FILE``, ``DATA_DIR`` and ``SCENES_FILE`` may override the
 corresponding config values for tests or unusual layouts.

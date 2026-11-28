@@ -5,6 +5,9 @@ venv/
 .env.*
 !.env.example
 
+# Local site data (real device addresses; never commit)
+sample-config/
+
 # Python
 __pycache__/
 *.py[cod]
