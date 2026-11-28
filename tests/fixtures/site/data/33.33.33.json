@@ -1,0 +1,38 @@
+{
+  "address": "33.33.33",
+  "dev_cat": 0,
+  "sub_cat": 26,
+  "engine": 2,
+  "used": [
+    {
+      "addr": "10.00.01",
+      "group": 1,
+      "db_flags": {
+        "in_use": true,
+        "is_controller": true,
+        "is_last_rec": false
+      },
+      "data": [
+        3,
+        0,
+        1
+      ],
+      "mem_loc": "0f9f"
+    },
+    {
+      "addr": "22.22.22",
+      "group": 1,
+      "db_flags": {
+        "in_use": true,
+        "is_controller": false,
+        "is_last_rec": false
+      },
+      "data": [
+        3,
+        0,
+        0
+      ],
+      "mem_loc": "0fa7"
+    }
+  ]
+}

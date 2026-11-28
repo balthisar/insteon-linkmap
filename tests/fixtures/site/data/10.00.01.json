@@ -1,0 +1,76 @@
+{
+  "dev_cat": 3,
+  "sub_cat": 21,
+  "entries": [
+    {
+      "addr": "11.11.11",
+      "group": 1,
+      "is_controller": true,
+      "data": [
+        0,
+        28,
+        1
+      ]
+    },
+    {
+      "addr": "11.11.11",
+      "group": 1,
+      "is_controller": false,
+      "data": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "addr": "11.11.11",
+      "group": 10,
+      "is_controller": true,
+      "data": [
+        0,
+        28,
+        1
+      ]
+    },
+    {
+      "addr": "22.22.22",
+      "group": 1,
+      "is_controller": true,
+      "data": [
+        0,
+        28,
+        1
+      ]
+    },
+    {
+      "addr": "22.22.22",
+      "group": 1,
+      "is_controller": false,
+      "data": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "addr": "22.22.22",
+      "group": 10,
+      "is_controller": true,
+      "data": [
+        0,
+        28,
+        1
+      ]
+    },
+    {
+      "addr": "33.33.33",
+      "group": 1,
+      "is_controller": false,
+      "data": [
+        1,
+        0,
+        0
+      ]
+    }
+  ]
+}

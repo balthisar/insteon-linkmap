@@ -1,0 +1,10 @@
+insteon:
+  storage: '/config/data'
+  scenes: '/config/scenes.yaml'
+  devices:
+    dimmer:
+      - 11.11.11: 'Test Dimmer'
+    switch:
+      - 22.22.22: 'Test Switch'
+    mini_remote8:
+      - 33.33.33: 'Test Remote'

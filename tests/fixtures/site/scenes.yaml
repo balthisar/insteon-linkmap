@@ -1,0 +1,6 @@
+- name: Test All
+  controllers:
+    - modem: 10
+  responders:
+    - Test Dimmer
+    - Test Switch
