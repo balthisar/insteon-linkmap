@@ -6,8 +6,9 @@ the issues the link map can detect.
 
 ![Link map](docs/viewer.png)
 
-**v0.1.0** serves a snapshot of the files on disk. Live MQTT state, file
-watching, and curated commands are planned for later versions.
+**v0.2.0** watches `config.yaml`, `scenes.yaml` and `data/*.json`, and pushes
+structural changes to the map over Server-Sent Events. Live MQTT state and
+curated commands are planned for later versions.
 
 ## Quick start (local development)
 
@@ -51,6 +52,21 @@ Overrides for tests or unusual layouts:
 
 All resolved paths must stay under `CONFIG_ROOT`.
 
+## Live updates
+
+The page keeps itself current: the server watches `config.yaml`, `scenes.yaml`
+and `data/*.json`, and pushes each new snapshot to connected browsers over
+Server-Sent Events. The map is re-rendered in place, keeping the viewport,
+selected scene or device, and panel scroll positions.
+
+- Changes are picked up within about a second; a burst of writes is debounced
+  so clients see finished files.
+- If a file is unreadable (mid-write, bad YAML), the header shows `stale` and
+  the last good map stays on screen until the files parse again.
+- Polling is used instead of platform notifications, so it also works on bind
+  mounts and network filesystems. The app still never writes to the tree.
+- A disconnected browser reconnects and resyncs automatically.
+
 ## Security
 
 The server is read-only, but it exposes the device map. Access is limited by
@@ -74,6 +90,10 @@ TRUSTED_IPS=*                       # explicit, development only
 
 - `GET /` — the map.
 - `GET /api/state` — the same JSON the map is built from.
+- `GET /api/events` — Server-Sent Events. Sends the current snapshot as a
+  `state` event on connect, then a new `state` event after each change. A
+  `stale` event carries the read error while the last good snapshot stays in
+  place. Heartbeat comments keep the connection alive.
 - `GET /healthz` — `ok` for health checks.
 
 Every request is subject to the IP check.
@@ -89,7 +109,8 @@ installation data.
 
 ## Roadmap
 
-- v0.2: watch `data/` and `scenes.yaml`; push structural changes over SSE.
+- v0.2 (shipped): watch `config.yaml`, `scenes.yaml` and `data/`; push
+  structural changes over SSE.
 - v0.3: subscribe to MQTT state and update node badges live.
 - v0.4: curated command API (allowlisted device commands only; no raw
   publish, no file editing).

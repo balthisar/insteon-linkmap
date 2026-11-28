@@ -1,3 +1,7 @@
+import asyncio
+import contextlib
+import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -45,3 +49,120 @@ def test_config_error_is_503(tmp_path, monkeypatch):
     monkeypatch.setenv("TRUSTED_IPS", "*")
     client = TestClient(create_app(tmp_path))
     assert client.get("/api/state").status_code == 503
+
+
+# --------------------------------------------------------------------- SSE
+def _scope(path):
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"host", b"test")],
+        "client": ("127.0.0.1", 5000),
+        "server": ("test", 80),
+    }
+
+
+def _stream(app, path, predicate, timeout=8.0):
+    async def scenario():
+        headers = {}
+        body = bytearray()
+        done = asyncio.Event()
+
+        async def receive():
+            await asyncio.Event().wait()  # the client never disconnects
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                headers.update(
+                    {key.decode(): value.decode() for key, value in message["headers"]}
+                )
+                if message["status"] != 200:
+                    done.set()
+            elif message["type"] == "http.response.body":
+                body.extend(message.get("body", b""))
+                if predicate(bytes(body)):
+                    done.set()
+
+        task = asyncio.create_task(app(_scope(path), receive, send))
+        try:
+            await asyncio.wait_for(done.wait(), timeout)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        return headers, bytes(body)
+
+    return asyncio.run(scenario())
+
+
+def test_events_streams_initial_state(monkeypatch):
+    monkeypatch.setenv("TRUSTED_IPS", "*")
+    headers, body = _stream(create_app(FIXTURE), "/api/events",
+                            lambda b: b"\n\n" in b)
+    assert headers["content-type"].startswith("text/event-stream")
+    text = body.decode()
+    prefix = "event: state\ndata: "
+    assert text.startswith(prefix)
+    payload = json.loads(text[len(prefix):].split("\n\n", 1)[0])
+    assert payload["meta"]["devices"] == 3
+    assert payload["meta"]["modem"] == "10.00.01"
+
+
+def test_events_pushes_changes(tmp_path, monkeypatch):
+    root = tmp_path / "site"
+    shutil.copytree(FIXTURE, root)
+    monkeypatch.setenv("TRUSTED_IPS", "*")
+    app = create_app(root)
+
+    async def scenario():
+        body = bytearray()
+        first = asyncio.Event()
+        updated = asyncio.Event()
+
+        async def receive():
+            await asyncio.Event().wait()
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                body.extend(message.get("body", b""))
+                if b"event: state" in body:
+                    first.set()
+                if b'"Added Live"' in body:
+                    updated.set()
+
+        task = asyncio.create_task(app(_scope("/api/events"), receive, send))
+        try:
+            await asyncio.wait_for(first.wait(), 5)
+            scenes = root / "scenes.yaml"
+            scenes.write_text(
+                scenes.read_text(encoding="utf-8")
+                + "\n- name: Added Live\n  controllers:\n    - modem: 20\n"
+                "  responders:\n    - Test Switch\n",
+                encoding="utf-8",
+            )
+            await asyncio.wait_for(updated.wait(), 8)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())
+
+
+def test_events_requires_trusted_ip(monkeypatch):
+    monkeypatch.setenv("TRUSTED_IPS", "10.10.10.10")
+    client = TestClient(create_app(FIXTURE))
+    assert client.get("/api/events").status_code == 403
+
+
+def test_events_config_error_is_503(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRUSTED_IPS", "*")
+    client = TestClient(create_app(tmp_path))
+    assert client.get("/api/events").status_code == 503

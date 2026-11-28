@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Insteon link map</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='10' fill='%234C78A8' stroke='%231f2328' stroke-width='2'/%3E%3C/svg%3E">
 <style>
   :root {
     --ctrl: #1D4ED8;
@@ -29,6 +30,17 @@
   }
   .brand { font-weight: 700; letter-spacing: .2px; white-space: nowrap; }
   #stats { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  #live {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11px;
+    color: var(--muted); white-space: nowrap; cursor: default;
+  }
+  #live::before {
+    content: ""; width: 7px; height: 7px; border-radius: 50%;
+    background: #9ca3af;
+  }
+  #live.live::before { background: #16a34a; }
+  #live.stale::before { background: #d97706; }
+  #live.offline::before { background: #dc2626; }
   #search {
     margin-left: auto; width: 220px; padding: 6px 10px;
     border: 1px solid var(--line); border-radius: 8px; background: #fafafa;
@@ -199,6 +211,7 @@
 <header>
   <div class="brand">Insteon link map</div>
   <div id="stats"></div>
+  <span id="live" title="Connecting for live updates...">connecting</span>
   <input id="search" type="search" placeholder="Filter scenes...">
   <label class="toggle"><input type="checkbox" id="toggle-pair" checked> Pairing</label>
   <label class="toggle"><input type="checkbox" id="toggle-device" checked> Device links</label>
@@ -269,26 +282,46 @@
 </div>
 
 <script>
-const DATA = __DATA_JSON__;
+let DATA = __DATA_JSON__;
 </script>
 <script>
 const NS = "http://www.w3.org/2000/svg";
-const NODE = Object.fromEntries(DATA.nodes.map(n => [n.id, n]));
-const SCENE = Object.fromEntries(DATA.scenes.map(s => [s.id, s]));
-const MODEM = DATA.meta.modem;
-const VIEW = DATA.layout.view;
-const W = VIEW[2];
-const H = VIEW[3];
-const MODEM_XY = DATA.layout.modem;
-const COLORS = DATA.meta.colors;
+
+// DATA is replaced when the server pushes a new snapshot, so the derived
+// lookups below are mutable and rebuilt by refreshDerived().
+let NODE = {}, SCENE = {}, MODEM = "", VIEW = [], W = 1, H = 1;
+let MODEM_XY = [0, 0], COLORS = {};
+let edgeLayer = null, sceneLayer = null, nodeLayer = null;
 
 const svg = document.getElementById("graph");
-const BASE_VIEW = {x: VIEW[0], y: VIEW[1], w: VIEW[2], h: VIEW[3]};
-const view = {x: BASE_VIEW.x, y: BASE_VIEW.y, w: BASE_VIEW.w, h: BASE_VIEW.h};
+const BASE_VIEW = {x: 0, y: 0, w: 1, h: 1};
+const view = {x: 0, y: 0, w: 1, h: 1};
 const zoomPctEl = document.getElementById("zoomPct");
 let viewAnim = 0;
 let panStart = null;
 let suppressClick = false;
+let liveFingerprint = "";
+
+function refreshDerived() {
+  NODE = Object.fromEntries(DATA.nodes.map(n => [n.id, n]));
+  SCENE = Object.fromEntries(DATA.scenes.map(s => [s.id, s]));
+  MODEM = DATA.meta.modem;
+  VIEW = DATA.layout.view;
+  W = VIEW[2];
+  H = VIEW[3];
+  MODEM_XY = DATA.layout.modem;
+  COLORS = DATA.meta.colors;
+}
+
+function initViewport() {
+  BASE_VIEW.x = VIEW[0]; BASE_VIEW.y = VIEW[1];
+  BASE_VIEW.w = VIEW[2]; BASE_VIEW.h = VIEW[3];
+  view.x = BASE_VIEW.x; view.y = BASE_VIEW.y;
+  view.w = BASE_VIEW.w; view.h = BASE_VIEW.h;
+  applyView();
+}
+
+refreshDerived();
 
 function applyView() {
   svg.setAttribute("viewBox", [view.x, view.y, view.w, view.h].join(" "));
@@ -325,117 +358,118 @@ function canvasLabel(name) {
 }
 
 // ---------------------------------------------------------------- graph
-const defs = el("defs", {}, svg);
-const marker = el("marker", {id: "arrow", viewBox: "0 0 10 10", refX: "9",
-  refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse"}, defs);
-el("path", {d: "M 0 0 L 10 5 L 0 10 z", fill: "#EA580C"}, marker);
+function buildGraph() {
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const defs = el("defs", {}, svg);
+  const marker = el("marker", {id: "arrow", viewBox: "0 0 10 10", refX: "9",
+    refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse"}, defs);
+  el("path", {d: "M 0 0 L 10 5 L 0 10 z", fill: "#EA580C"}, marker);
 
-const trayLayer = el("g", {}, svg);
-const edgeLayer = el("g", {}, svg);
-const sceneLayer = el("g", {}, svg);
-const nodeLayer = el("g", {}, svg);
+  const trayLayer = el("g", {}, svg);
+  edgeLayer = el("g", {}, svg);
+  sceneLayer = el("g", {}, svg);
+  nodeLayer = el("g", {}, svg);
 
-applyView();
-
-if (DATA.layout.tray.length) {
-  const ty = DATA.layout.trayY - 36;
-  el("line", {x1: 40, y1: ty, x2: W - 40, y2: ty, stroke: "#d1d5db",
-              "stroke-dasharray": "5 4"}, trayLayer);
-  el("text", {x: 40, y: ty - 7, class: "tray-label"}, trayLayer)
-    .textContent = "not connected to the modem";
-}
-
-DATA.edges.forEach(edge => {
-  const a = NODE[edge.c], b = NODE[edge.r];
-  if (!a || !b) return;
-  let path;
-  if (edge.kind === "pair") {
-    path = el("line", {x1: a.x, y1: a.y, x2: b.x, y2: b.y,
-      class: "edge pair " + (edge.complete ? "complete" : "partial")},
-      edgeLayer);
-  } else if (edge.kind === "device") {
-    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-    const cx = mx + (MODEM_XY[0] - mx) * 0.12;
-    const cy = my + (MODEM_XY[1] - my) * 0.12;
-    path = el("path", {d: "M " + a.x + " " + a.y + " Q " + cx + " " + cy +
-      " " + b.x + " " + b.y, class: "edge device"}, edgeLayer);
-  } else {
-    return;
+  if (DATA.layout.tray.length) {
+    const ty = DATA.layout.trayY - 36;
+    el("line", {x1: 40, y1: ty, x2: W - 40, y2: ty, stroke: "#d1d5db",
+                "stroke-dasharray": "5 4"}, trayLayer);
+    el("text", {x: 40, y: ty - 7, class: "tray-label"}, trayLayer)
+      .textContent = "not connected to the modem";
   }
-  path.dataset.c = edge.c;
-  path.dataset.r = edge.r;
-});
 
-DATA.nodes.forEach((node, index) => {
-  const group = el("g", {class: "node pair-" + node.pairing +
-    (node.phantom ? " phantom" : ""), transform:
-    "translate(" + node.x + "," + node.y + ")"}, nodeLayer);
-  group.dataset.id = node.id;
-  el("circle", {class: "hit", r: 18}, group);
-  el("circle", {class: "halo2", r: 14}, group);
-  el("circle", {class: "halo", r: 11}, group);
-  const main = el("circle", {class: "main", r: node.family === "keypad" ? 8 : 7}, group);
-  main.style.fill = COLORS[node.family] || COLORS.other;
-  const mx = DATA.layout.modem[0], my = DATA.layout.modem[1];
-  const dx = node.x - mx, dy = node.y - my;
-  let lx = 0, ly = -14, anchor = "middle";
-  if (node.y > DATA.layout.trayY - 60) {
-    lx = 0; ly = -14;
-  } else {
-    const level = index % 3;
-    if (Math.abs(dy) > Math.abs(dx) * 0.6) {
-      ly = (dy > 0 ? 13 : -13) * (1 + level * 0.85);
-      anchor = "middle";
+  DATA.edges.forEach(edge => {
+    const a = NODE[edge.c], b = NODE[edge.r];
+    if (!a || !b) return;
+    let path;
+    if (edge.kind === "pair") {
+      path = el("line", {x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+        class: "edge pair " + (edge.complete ? "complete" : "partial")},
+        edgeLayer);
+    } else if (edge.kind === "device") {
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const cx = mx + (MODEM_XY[0] - mx) * 0.12;
+      const cy = my + (MODEM_XY[1] - my) * 0.12;
+      path = el("path", {d: "M " + a.x + " " + a.y + " Q " + cx + " " + cy +
+        " " + b.x + " " + b.y, class: "edge device"}, edgeLayer);
     } else {
-      lx = dx > 0 ? 12 : -12;
-      ly = (level - 1) * 8;
-      anchor = dx > 0 ? "start" : "end";
+      return;
     }
-  }
-  const text = el("text", {x: lx, y: ly, "text-anchor": anchor,
-    "dominant-baseline": "middle"}, group);
-  text.textContent = canvasLabel(node.name);
-
-  // Nudge the label off any other node's dot.  Labels are not clickable, but
-  // a label sitting on a neighbouring dot still reads as that dot's name.
-  const others = DATA.nodes.filter(o => o.id !== node.id);
-  const hitsNode = (x, y, a) => {
-    text.setAttribute("x", x);
-    text.setAttribute("y", y);
-    text.setAttribute("text-anchor", a);
-    const b = text.getBBox();
-    if (b.x < 4 || b.y < 4 || b.x + b.width > W - 4 ||
-        b.y + b.height > H - 4) {
-      return true;
-    }
-    return others.some(o => {
-      const ox = o.x - node.x, oy = o.y - node.y;
-      return ox > b.x - 14 && ox < b.x + b.width + 14 &&
-             oy > b.y - 14 && oy < b.y + b.height + 14;
-    });
-  };
-  if (hitsNode(lx, ly, anchor)) {
-    const candidates = [
-      [0, 14, "middle"], [0, -14, "middle"],
-      [16, 0, "start"], [-16, 0, "end"],
-      [16, 14, "start"], [-16, 14, "end"],
-      [16, -14, "start"], [-16, -14, "end"],
-      [0, 26, "middle"], [0, -26, "middle"],
-    ];
-    for (const [x, y, a] of candidates) {
-      if (!hitsNode(x, y, a)) { lx = x; ly = y; anchor = a; break; }
-    }
-    text.setAttribute("x", lx);
-    text.setAttribute("y", ly);
-    text.setAttribute("text-anchor", anchor);
-  }
-
-  group.addEventListener("click", event => {
-    event.stopPropagation();
-    if (suppressClick) return;
-    selectDevice(node.id);
+    path.dataset.c = edge.c;
+    path.dataset.r = edge.r;
   });
-});
+
+  DATA.nodes.forEach((node, index) => {
+    const group = el("g", {class: "node pair-" + node.pairing +
+      (node.phantom ? " phantom" : ""), transform:
+      "translate(" + node.x + "," + node.y + ")"}, nodeLayer);
+    group.dataset.id = node.id;
+    el("circle", {class: "hit", r: 18}, group);
+    el("circle", {class: "halo2", r: 14}, group);
+    el("circle", {class: "halo", r: 11}, group);
+    const main = el("circle", {class: "main", r: node.family === "keypad" ? 8 : 7}, group);
+    main.style.fill = COLORS[node.family] || COLORS.other;
+    const mx = DATA.layout.modem[0], my = DATA.layout.modem[1];
+    const dx = node.x - mx, dy = node.y - my;
+    let lx = 0, ly = -14, anchor = "middle";
+    if (node.y > DATA.layout.trayY - 60) {
+      lx = 0; ly = -14;
+    } else {
+      const level = index % 3;
+      if (Math.abs(dy) > Math.abs(dx) * 0.6) {
+        ly = (dy > 0 ? 13 : -13) * (1 + level * 0.85);
+        anchor = "middle";
+      } else {
+        lx = dx > 0 ? 12 : -12;
+        ly = (level - 1) * 8;
+        anchor = dx > 0 ? "start" : "end";
+      }
+    }
+    const text = el("text", {x: lx, y: ly, "text-anchor": anchor,
+      "dominant-baseline": "middle"}, group);
+    text.textContent = canvasLabel(node.name);
+
+    // Nudge the label off any other node's dot.  Labels are not clickable, but
+    // a label sitting on a neighbouring dot still reads as that dot's name.
+    const others = DATA.nodes.filter(o => o.id !== node.id);
+    const hitsNode = (x, y, a) => {
+      text.setAttribute("x", x);
+      text.setAttribute("y", y);
+      text.setAttribute("text-anchor", a);
+      const b = text.getBBox();
+      if (b.x < 4 || b.y < 4 || b.x + b.width > W - 4 ||
+          b.y + b.height > H - 4) {
+        return true;
+      }
+      return others.some(o => {
+        const ox = o.x - node.x, oy = o.y - node.y;
+        return ox > b.x - 14 && ox < b.x + b.width + 14 &&
+               oy > b.y - 14 && oy < b.y + b.height + 14;
+      });
+    };
+    if (hitsNode(lx, ly, anchor)) {
+      const candidates = [
+        [0, 14, "middle"], [0, -14, "middle"],
+        [16, 0, "start"], [-16, 0, "end"],
+        [16, 14, "start"], [-16, 14, "end"],
+        [16, -14, "start"], [-16, -14, "end"],
+        [0, 26, "middle"], [0, -26, "middle"],
+      ];
+      for (const [x, y, a] of candidates) {
+        if (!hitsNode(x, y, a)) { lx = x; ly = y; anchor = a; break; }
+      }
+      text.setAttribute("x", lx);
+      text.setAttribute("y", ly);
+      text.setAttribute("text-anchor", anchor);
+    }
+
+    group.addEventListener("click", event => {
+      event.stopPropagation();
+      if (suppressClick) return;
+      selectDevice(node.id);
+    });
+  });
+}
 
 svg.addEventListener("click", () => {
   if (suppressClick) { suppressClick = false; return; }
@@ -905,15 +939,17 @@ document.getElementById("zoomOut").addEventListener("click", () => {
 });
 document.getElementById("zoomFit").addEventListener("click", fitAll);
 
-document.getElementById("toggle-pair").addEventListener("change", event => {
-  edgeLayer.classList.toggle("hide-pair", !event.target.checked);
-});
-document.getElementById("toggle-device").addEventListener("change", event => {
-  edgeLayer.classList.toggle("hide-device", !event.target.checked);
-});
-document.getElementById("toggle-orphan").addEventListener("change", event => {
-  nodeLayer.classList.toggle("hide-orphan", !event.target.checked);
-});
+function applyToggles() {
+  edgeLayer.classList.toggle("hide-pair",
+    !document.getElementById("toggle-pair").checked);
+  edgeLayer.classList.toggle("hide-device",
+    !document.getElementById("toggle-device").checked);
+  nodeLayer.classList.toggle("hide-orphan",
+    !document.getElementById("toggle-orphan").checked);
+}
+document.getElementById("toggle-pair").addEventListener("change", applyToggles);
+document.getElementById("toggle-device").addEventListener("change", applyToggles);
+document.getElementById("toggle-orphan").addEventListener("change", applyToggles);
 search.addEventListener("input", renderSceneList);
 window.addEventListener("keydown", event => {
   if (!keyOverlay.classList.contains("hidden")) {
@@ -928,19 +964,112 @@ window.addEventListener("keydown", event => {
 });
 window.addEventListener("hashchange", applyHash);
 
-function applyHash() {
+function hashTarget() {
   const hash = decodeURIComponent(location.hash.slice(1));
-  if (hash.startsWith("scene=")) selectScene(hash.slice(6), false);
-  else if (hash.startsWith("device=")) selectDevice(hash.slice(7), false);
+  if (hash.startsWith("scene=")) return {type: "scene", id: hash.slice(6)};
+  if (hash.startsWith("device=")) return {type: "device", id: hash.slice(7)};
+  return {type: null, id: null};
+}
+
+function applyHash() {
+  const target = hashTarget();
+  if (target.type === "scene") selectScene(target.id, false);
+  else if (target.type === "device") selectDevice(target.id, false);
   else clearSelection();
 }
 
-document.getElementById("stats").textContent =
-  DATA.meta.devices + " devices \u00b7 " + DATA.meta.links + " links \u00b7 " +
-  DATA.meta.scenes + " scenes";
+// ---------------------------------------------------------------- live
+function fingerprint(data) {
+  const meta = Object.assign({}, data.meta);
+  delete meta.generated;
+  return JSON.stringify([meta, data.layout, data.nodes, data.edges,
+                         data.scenes, data.device_issues || {}]);
+}
 
+function updateStats() {
+  document.getElementById("stats").textContent =
+    DATA.meta.devices + " devices \u00b7 " + DATA.meta.links + " links \u00b7 " +
+    DATA.meta.scenes + " scenes";
+}
+
+function applyState(next) {
+  if (!next || !next.meta || !next.nodes) return;
+  const print = fingerprint(next);
+  if (print === liveFingerprint) return;
+  liveFingerprint = print;
+
+  // Keep the viewport, selection and scroll positions across the rebuild, so
+  // a link update elsewhere does not move the user's view.
+  const savedView = {x: view.x, y: view.y, w: view.w, h: view.h};
+  const selection = hashTarget();
+  const panel = document.getElementById("scenePanel");
+  const panelScroll = panel.scrollTop;
+  const detailsScroll = details.scrollTop;
+
+  DATA = next;
+  refreshDerived();
+  buildGraph();
+  applyToggles();
+  renderSceneList();
+  updateStats();
+
+  if (selection.type === "scene" && SCENE[selection.id]) {
+    selectScene(selection.id, false);
+  } else if (selection.type === "device" && NODE[selection.id]) {
+    selectDevice(selection.id, false);
+  } else {
+    if (selection.type) setHash(location.pathname);
+    showOverview();
+  }
+
+  // selectScene/selectDevice start a fit animation; keep the user's view.
+  stopAnim();
+  view.x = savedView.x; view.y = savedView.y;
+  view.w = savedView.w; view.h = savedView.h;
+  applyView();
+  panel.scrollTop = panelScroll;
+  details.scrollTop = detailsScroll;
+}
+
+function setLive(status, detail) {
+  const badge = document.getElementById("live");
+  badge.className = "live " + status;
+  badge.textContent = status;
+  badge.title = detail || "";
+}
+
+function connectLive() {
+  if (!("EventSource" in window)) {
+    setLive("offline", "This browser cannot stream live updates.");
+    return;
+  }
+  const source = new EventSource("/api/events");
+  source.onopen = () => setLive("live", "Live updates are on.");
+  source.onerror = () =>
+    setLive("offline", "Live connection lost; retrying automatically.");
+  source.addEventListener("state", event => {
+    setLive("live", "Live updates are on.");
+    let next;
+    try { next = JSON.parse(event.data); } catch (err) { return; }
+    applyState(next);
+  });
+  source.addEventListener("stale", event => {
+    let message = "The site files could not be read.";
+    try {
+      message = JSON.parse(event.data).error || message;
+    } catch (err) { /* keep the generic message */ }
+    setLive("stale", message + " Showing the last good snapshot.");
+  });
+}
+
+initViewport();
+buildGraph();
+applyToggles();
 renderSceneList();
+updateStats();
+liveFingerprint = fingerprint(DATA);
 if (location.hash) applyHash(); else showOverview();
+connectLive();
 </script>
 </body>
 </html>

@@ -9,11 +9,17 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 
 from .config import ConfigError
 from .graph import build_data
 from .site import Site, SiteError
+from .watch import LiveState
 
 _TEMPLATE = Path(__file__).with_name("templates") / "viewer.html"
 
@@ -89,6 +95,15 @@ def create_app(config_root: str | Path | None = None) -> FastAPI:
     def current_data() -> dict[str, Any]:
         return build_data(Site.load(config_root))
 
+    def live_state() -> LiveState:
+        state = getattr(app.state, "live", None)
+        if state is None:
+            # Resolve lazily: a missing or invalid tree should produce a 503
+            # for the request, not prevent the app from starting.
+            state = LiveState(config_root)
+            app.state.live = state
+        return state
+
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         data = current_data()
@@ -97,6 +112,23 @@ def create_app(config_root: str | Path | None = None) -> FastAPI:
     @app.get("/api/state")
     def api_state() -> JSONResponse:
         return JSONResponse(current_data())
+
+    @app.get("/api/events")
+    async def api_events() -> StreamingResponse:
+        state = live_state()
+
+        async def events():
+            async for event in state.listen():
+                if event is None:
+                    yield ": ping\n\n"
+                else:
+                    yield "event: %s\ndata: %s\n\n" % (event.name, event.data)
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/healthz")
     def healthz() -> PlainTextResponse:
