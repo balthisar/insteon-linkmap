@@ -1,0 +1,52 @@
+name: Remove legacy latest tag
+
+on:
+  push:
+    paths:
+      - .github/workflows/cleanup-latest.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: balthisar/insteon-linkmap
+      PACKAGE: insteon-linkmap
+    steps:
+      - name: Delete the latest tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS -u "${GITHUB_ACTOR}:${GH_TOKEN}" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${IMAGE}:pull,push,delete" \
+            | jq -r .token)
+          code=$(curl -sS -o /tmp/delete.out -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer ${token}" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://ghcr.io/v2/${IMAGE}/manifests/latest")
+          echo "registry delete status: ${code}"
+          cat /tmp/delete.out || true
+          if [ "${code}" = "404" ]; then
+            exit 0
+          fi
+          if [ "${code}" != "200" ] && [ "${code}" != "202" ]; then
+            echo "::error title=Registry deletion failed::status ${code}: $(cat /tmp/delete.out)"
+            exit 1
+          fi
+
+      - name: Verify latest is gone
+        run: |
+          set -euo pipefail
+          token=$(curl -fsS "https://ghcr.io/token?scope=repository:${IMAGE}:pull" | jq -r .token)
+          tags=$(curl -fsS -H "Authorization: Bearer ${token}" "https://ghcr.io/v2/${IMAGE}/tags/list")
+          echo "$tags"
+          if echo "$tags" | jq -e '.tags | index("latest")' >/dev/null; then
+            echo "::error title=latest still present::$(echo "$tags")"
+            exit 1
+          fi
