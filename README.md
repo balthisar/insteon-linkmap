@@ -75,20 +75,11 @@ The repository's [`compose.yaml`](compose.yaml) is the same file shown here:
 services:
   linkmap:
     image: ghcr.io/balthisar/insteon-linkmap:beta
-    # build: .   # uncomment to build the image from this checkout
-    container_name: insteon-linkmap
     restart: unless-stopped
-    init: true
     ports:
-      - "${PORT:-8080}:${PORT:-8080}"
+      - "8080:8080"
     environment:
-      CONFIG_ROOT: /config
-      HOST: 0.0.0.0
-      PORT: ${PORT:-8080}
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-      # Keep 127.0.0.1,::1 in TRUSTED_IPS so the container healthcheck works.
       TRUSTED_IPS: ${TRUSTED_IPS:-127.0.0.1,::1}
-      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       MQTT_BROKER: ${MQTT_BROKER:-host.docker.internal}
       MQTT_PORT: ${MQTT_PORT:-}
       ENABLE_COMMANDS: ${ENABLE_COMMANDS:-}
@@ -97,13 +88,6 @@ services:
     volumes:
       - ./sample-config:/config:ro
     user: "${PUID:-1000}:${PGID:-1000}"
-    read_only: true
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
 ```
 
 Compose loads `.env` automatically. `TRUSTED_IPS` defaults to loopback; set it
@@ -128,6 +112,10 @@ read-only; the app never writes to it.
 | `CONFIG_FILE` | `config.yaml` | Config filename, relative to `CONFIG_ROOT`. |
 | `DATA_DIR` | `insteon.storage` | Data directory override, relative to `CONFIG_ROOT`. |
 | `SCENES_FILE` | `insteon.scenes` | Scenes file override, relative to `CONFIG_ROOT`. |
+
+The sample compose file only passes the settings you usually need. Add others
+(such as `TRUSTED_PROXIES`, `HOST`, `PORT`, `LOG_LEVEL`) under `environment:`
+if required; the image already supplies sensible defaults.
 
 `MQTT_BROKER` and `MQTT_PORT` are useful when the viewer runs on a different
 machine from insteon-mqtt. The broker must be reachable from the container;
@@ -212,7 +200,7 @@ docker run --rm -p 8080:8080 \
 ```
 
 Add `-e ENABLE_COMMANDS=1` to try the command controls. The compose file has
-the same setup with the extra hardening options.
+the same setup, plus the `PUID`/`PGID` override and `host.docker.internal`.
 
 ## Reference
 
