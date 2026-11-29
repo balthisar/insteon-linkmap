@@ -7,6 +7,8 @@ name = "insteon-linkmap"
 version = "0.2.0"
 description = "Read-only web map of insteon-mqtt link databases and scenes"
 readme = "README.md"
+license = "CC0-1.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
@@ -25,6 +27,19 @@ insteon-linkmap = "insteon_linkmap.__main__:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/insteon_linkmap"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+  ".venv",
+  ".uv-cache",
+  ".pytest_cache",
+  "dist",
+  "sample-config",
+  "HANDOFF.md",
+  "__pycache__",
+  "*.pyc",
+  ".DS_Store",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

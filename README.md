@@ -147,3 +147,10 @@ data.
 - v0.4: curated command API (allowlisted device commands only; no raw
   publish, no file editing).
 - later: container image and compose example.
+
+## License
+
+This project is dedicated to the public domain under
+[CC0 1.0 Universal](LICENSE). You may copy, modify, and distribute it for any
+purpose, commercial or not, without asking permission. It comes with no
+warranty.
