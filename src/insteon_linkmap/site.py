@@ -280,7 +280,8 @@ def _load_scenes(
         controllers: list[tuple[str, int]] = []
         for ctrl in entry.get("controllers") or []:
             if isinstance(ctrl, dict):
-                ref, group = next(iter(ctrl.items()))
+                ref, value = next(iter(ctrl.items()))
+                group = value.get("group", 1) if isinstance(value, dict) else value
             else:
                 ref, group = ctrl, 1
             addr = resolve(ref)
@@ -289,11 +290,22 @@ def _load_scenes(
             else:
                 unresolved.append(str(ref))
         responders: list[str] = []
+        responder_options: dict[str, dict[str, Any]] = {}
         for resp in entry.get("responders") or []:
-            ref = next(iter(resp)) if isinstance(resp, dict) else resp
+            options: dict[str, Any] = {}
+            if isinstance(resp, dict):
+                ref, value = next(iter(resp.items()))
+                if isinstance(value, dict):
+                    options = dict(value)
+                elif isinstance(value, int):
+                    options = {"group": value}
+            else:
+                ref = resp
             addr = resolve(ref)
             if addr:
                 responders.append(addr)
+                if options:
+                    responder_options[addr] = options
             else:
                 unresolved.append(str(ref))
         scenes.append(
@@ -301,6 +313,7 @@ def _load_scenes(
                 "name": entry.get("name"),
                 "controllers": controllers,
                 "responders": responders,
+                "responder_options": responder_options,
                 "unresolved": unresolved,
             }
         )

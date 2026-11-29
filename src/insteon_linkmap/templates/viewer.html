@@ -105,10 +105,43 @@
   h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 6px; }
   .sub { color: var(--muted); font-size: 12px; }
   .member {
-    display: grid; grid-template-columns: 44px 1fr auto; gap: 6px;
+    display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 6px;
     padding: 6px 4px; border-bottom: 1px solid #f1f1f1;
     cursor: pointer; align-items: center;
   }
+  .member.has-level {
+    grid-template-columns: 44px minmax(0, 1fr) 52px auto;
+  }
+  .member .level {
+    font-size: 11px; color: var(--muted); text-align: right;
+    white-space: nowrap; font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+  }
+  .member .level .ramp {
+    display: block; font-size: 9px; color: #9ca3af; font-weight: 400;
+  }
+  .member .level.mismatch { color: #b45309; font-weight: 700; }
+  .table-wrap { overflow-x: auto; margin: 4px 0 6px; }
+  .compare { width: 100%; border-collapse: collapse; font-size: 11px; }
+  .compare th, .compare td {
+    padding: 4px 5px; border-bottom: 1px solid #f1f1f1;
+    text-align: right; vertical-align: top;
+  }
+  .compare th:first-child, .compare td:first-child { text-align: left; }
+  .compare th {
+    color: var(--muted); font-size: 10px; font-weight: 600;
+    cursor: pointer; line-height: 1.25;
+  }
+  .compare th:hover { color: var(--ink); text-decoration: underline; }
+  .compare th.active { color: var(--ink); }
+  .compare td.cname { min-width: 110px; max-width: 180px; }
+  .compare td.lvl {
+    white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .compare td.lvl.diff { background: #fff5e6; color: #92400e; font-weight: 600; }
+  .compare td.lvl.mismatch { color: #b45309; }
+  .compare td.lvl .ramp { display: block; font-size: 9px; color: #9ca3af; font-weight: 400; }
+  .compare tr:last-child td { border-bottom: 0; }
   .member:hover { background: #f8f8f6; }
   .roles { display: flex; gap: 3px; }
   .badge { font-size: 10px; font-weight: 700; border-radius: 4px; padding: 1px 4px; color: #fff; }
@@ -732,13 +765,105 @@ function badge(role) {
     "</span>";
 }
 
-function memberRow(id, roles, group) {
+function formatLevel(value) {
+  if (value === null || value === undefined || value === "") return "";
+  const number = Number(value);
+  if (!Number.isFinite(number)) return String(value);
+  return Math.round(number * 10) / 10 + "%";
+}
+
+function linkValue(link) {
+  if (!link) return "\u2014";
+  const actual = link.actual;
+  if (actual) {
+    if (actual.on_level != null) return formatLevel(actual.on_level);
+    if (actual.on_off != null) return actual.on_off ? "on" : "off";
+  }
+  const declared = link.declared || {};
+  if (declared.on_level != null) return formatLevel(declared.on_level) + "*";
+  if (declared.on_off != null) return declared.on_off ? "on*" : "off*";
+  return "\u2014";
+}
+
+function linkTitle(link) {
+  if (!link) return "No responder record in the device database.";
+  const parts = [];
+  const actual = link.actual;
+  if (actual) {
+    if (actual.on_level != null) parts.push("database " + formatLevel(actual.on_level));
+    if (actual.on_off != null) parts.push("database " + (actual.on_off ? "on" : "off"));
+    if (actual.ramp_rate != null) parts.push("ramp " + actual.ramp_rate + "s");
+    if (actual.raw) parts.push("data " + actual.raw.join(" "));
+  } else {
+    parts.push("no database record");
+  }
+  const declared = link.declared || {};
+  if (declared.on_level != null) parts.push("scenes.yaml " + formatLevel(declared.on_level));
+  if (declared.on_off != null) parts.push("scenes.yaml " + (declared.on_off ? "on" : "off"));
+  if (declared.ramp_rate != null) parts.push("scenes.yaml ramp " + declared.ramp_rate + "s");
+  if (link.mismatch_fields && link.mismatch_fields.length) {
+    parts.push("mismatch: " + link.mismatch_fields.join(", "));
+  }
+  return parts.join(" \u00b7 ");
+}
+
+function linkCell(link) {
+  if (!link) return "";
+  const ramp = link.actual && link.actual.ramp_rate;
+  return '<span class="level' + (link.mismatch ? " mismatch" : "") +
+    '" title="' + esc(linkTitle(link)) + '">' + esc(linkValue(link)) +
+    (ramp != null ? '<span class="ramp">' + esc(ramp) + "s</span>" : "") +
+    "</span>";
+}
+
+function unitsCell(units) {
+  if (!units || (units.on_level == null && units.on_off == null)) return "";
+  return linkCell({actual: units, declared: {}, mismatch: false});
+}
+
+function linkFor(scene, addr) {
+  return (scene.links || []).find(link => link.addr === addr);
+}
+
+function compareTable(scene, peers) {
+  const columns = [scene].concat(peers);
+  const head = columns.map((s, index) =>
+    '<th class="' + (index === 0 ? "active" : "") + '" data-scene="' +
+    esc(s.id) + '">' + esc(s.label) + "</th>").join("");
+  const rows = scene.responders.map(addr => {
+    const links = columns.map(s => linkFor(s, addr));
+    const values = links.map(linkValue);
+    const ramps = links.map(link =>
+      link && link.actual ? link.actual.ramp_rate : null);
+    const differs = values.some(value => value !== values[0]) ||
+      ramps.some(ramp => ramp !== ramps[0]);
+    const cells = columns.map((s, index) => {
+      const link = links[index];
+      const classes = "lvl" + (differs ? " diff" : "") +
+        (link && link.mismatch ? " mismatch" : "");
+      const ramp = ramps[index];
+      return '<td class="' + classes + '" title="' + esc(linkTitle(link)) + '">' +
+        esc(values[index]) +
+        (ramp != null ? '<span class="ramp">' + esc(ramp) + "s</span>" : "") +
+        "</td>";
+    }).join("");
+    const node = NODE[addr] || {name: addr};
+    return '<tr><td class="cname" title="' + esc(addr) + '">' + esc(node.name) +
+      "</td>" + cells + "</tr>";
+  }).join("");
+  return '<div class="table-wrap"><table class="compare"><thead><tr><th></th>' +
+    head + "</tr></thead><tbody>" + rows + "</tbody></table></div>";
+}
+
+function memberRow(id, roles, group, level) {
   const node = NODE[id] || {name: id};
   const noCfg = node.configured === false && !node.phantom
     ? ' <span class="pill warn">no config</span>' : "";
-  return '<div class="member" data-device="' + esc(id) + '">' +
+  return '<div class="member' + (level ? " has-level" : "") +
+    '" data-device="' + esc(id) + '">' +
     '<span class="roles">' + roles.map(badge).join("") + "</span>" +
     '<span class="mname">' + esc(node.name) + noCfg + "</span>" +
+    (level || "") +
     '<span class="addr">' + esc(id) + (group ? " \u00b7 g" + group : "") +
     "</span></div>";
 }
@@ -801,11 +926,12 @@ function bindCopy(root) {
 function showScene(scene) {
   const controllers = new Set(scene.controllers.map(c => c[0]));
   const responders = new Set(scene.responders);
+  const peers = (scene.peers || []).map(id => SCENE[id]).filter(Boolean);
   const rows = scene.responders.map(id => {
     const roles = [];
     if (controllers.has(id)) roles.push("controller");
     if (responders.has(id)) roles.push("responder");
-    return memberRow(id, roles, null);
+    return memberRow(id, roles, null, linkCell(linkFor(scene, id)));
   }).join("");
   details.innerHTML =
     '<div class="eyebrow">' + scene.kind + " scene" +
@@ -816,11 +942,20 @@ function showScene(scene) {
     "<h3>Controllers</h3>" +
     scene.controllers.map(c => memberRow(c[0], ["controller"], c[1])).join("") +
     "<h3>Responders</h3>" + rows +
+    (peers.length
+      ? "<h3>Same responders</h3>" + compareTable(scene, peers)
+      : "") +
     (scene.warnings.length
       ? "<h3>Issues</h3>" + scene.warnings.map(issueBlock).join("")
       : "");
   bindMemberRows();
   bindCopy(details);
+  details.querySelectorAll("[data-scene]").forEach(row => {
+    row.addEventListener("click", event => {
+      event.stopPropagation();
+      selectScene(row.dataset.scene);
+    });
+  });
 }
 
 function showDevice(node) {
@@ -856,18 +991,23 @@ function showDevice(node) {
     (issues.length ? "<h3>Issues</h3>" + issues.map(issueBlock).join("") : "") +
     "<h3>Links to</h3>" +
     (controls.length
-      ? controls.map(e => memberRow(e.r, ["responder"], e.g)).join("")
+      ? controls.map(e => memberRow(e.r, ["responder"], e.g, unitsCell(e.units))).join("")
       : '<div class="sub">none</div>') +
     "<h3>Linked from</h3>" +
     (controlledBy.length
-      ? controlledBy.map(e => memberRow(e.c, ["controller"], e.g)).join("")
+      ? controlledBy.map(e => memberRow(e.c, ["controller"], e.g, unitsCell(e.units))).join("")
       : '<div class="sub">none</div>') +
     "<h3>Scenes</h3>" +
     (scenes.length
-      ? scenes.map(s => '<div class="member" data-scene="' + s.id + '">' +
-          '<span class="roles">' + (s.kind === "modem" ? "M" : "B") + "</span>" +
-          '<span class="mname">' + esc(s.label) + "</span>" +
-          '<span class="addr">' + s.responders.length + "r</span></div>").join("")
+      ? scenes.map(s => {
+          const level = linkCell(linkFor(s, node.id));
+          return '<div class="member' + (level ? " has-level" : "") +
+            '" data-scene="' + s.id + '">' +
+            '<span class="roles">' + (s.kind === "modem" ? "M" : "B") + "</span>" +
+            '<span class="mname">' + esc(s.label) + "</span>" +
+            (level || "") +
+            '<span class="addr">' + s.responders.length + "r</span></div>";
+        }).join("")
       : '<div class="sub">none</div>');
 
   bindMemberRows();

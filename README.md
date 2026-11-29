@@ -85,6 +85,19 @@ selected scene or device, and panel scroll positions.
   mounts and network filesystems. The app still never writes to the tree.
 - A disconnected browser reconnects and resyncs automatically.
 
+## Scene and link data
+
+Selecting a scene shows each responder's on-level and ramp rate from its device
+database. Hover a value for the `scenes.yaml` value, the raw data bytes and a
+mismatch note; a declared value that disagrees with the database is shown in
+amber. Device details show the same for its incoming links and for each scene
+it responds to.
+
+When two or more scenes declare the same responder set, their details include
+a **Same responders** table with one column per scene. Rows whose levels or
+ramp rates differ are highlighted, and clicking a column heading switches to
+that scene.
+
 ## Security
 
 The server is read-only, but it exposes the device map. Access is limited by

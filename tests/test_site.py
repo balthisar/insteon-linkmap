@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 from insteon_linkmap.graph import build_data
@@ -45,3 +46,37 @@ def test_build_data_has_scenes_and_remote_issue():
     assert "Test Switch" in unmanaged["label"]
     kinds = {w["kind"] for w in unmanaged["warnings"]}
     assert "unexpected_responder" in kinds
+
+
+
+def test_scene_links_and_same_responder_peers(tmp_path):
+    root = tmp_path / "site"
+    shutil.copytree(FIXTURE, root)
+    scenes = root / "scenes.yaml"
+    scenes.write_text(
+        scenes.read_text(encoding="utf-8")
+        + "\n- name: Test Alternate\n  controllers:\n    - modem: 10\n"
+        "  responders:\n    - Test Dimmer:\n        on_level: 65.1\n"
+        "    - Test Switch\n",
+        encoding="utf-8",
+    )
+
+    site = Site.load(root)
+    alt = next(e for e in site.raw_scenes if e["name"] == "Test Alternate")
+    assert alt["responder_options"]["11.11.11"] == {"on_level": 65.1}
+
+    data = build_data(site)
+    scene = next(s for s in data["scenes"] if s["label"] == "Test Alternate")
+    link = next(l for l in scene["links"] if l["addr"] == "11.11.11")
+    assert link["declared"]["on_level"] == 65.1
+    assert link["actual"]["on_level"] == 100.0
+    assert link["actual"]["ramp_rate"] == 0.5
+    assert link["mismatch"] is True
+    assert "on level" in link["mismatch_fields"]
+
+    # Both scenes declare the same responders, so each lists the other.
+    base = next(s for s in data["scenes"] if s["label"] == "Test All")
+    assert "test-alternate" in base["peers"]
+    assert "test-all" in scene["peers"]
+    for entry in data["scenes"]:
+        assert "links" in entry and "peers" in entry

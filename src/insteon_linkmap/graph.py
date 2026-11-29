@@ -7,6 +7,7 @@ import math
 import re
 from typing import Any
 
+from .linkdata import decode
 from .site import COLOR, Site
 
 VIEW = (0, 0, 940, 900)
@@ -388,6 +389,85 @@ def validate(site: Site, entry: dict[str, Any]) -> list[dict[str, Any]]:
     return issues
 
 
+def link_units(
+    site: Site, addr: str, record: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Decode one database record for the device at ``addr``."""
+    if record is None:
+        return None
+    data = site.devices.get(addr)
+    model = site.model_of(data) if data else "?"
+    return decode(site.types.get(addr), site.family_of(addr, model),
+                  record["data"])
+
+
+def _number(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _mismatches(
+    declared: dict[str, Any], actual: dict[str, Any] | None
+) -> list[str]:
+    if actual is None:
+        return []
+    fields: list[str] = []
+    level = _number(declared.get("on_level"))
+    if level is not None and actual.get("on_level") is not None:
+        if abs(level - actual["on_level"]) > 0.05:
+            fields.append("on level")
+    if declared.get("on_off") is not None and actual.get("on_off") is not None:
+        try:
+            if int(declared["on_off"]) != actual["on_off"]:
+                fields.append("on/off")
+        except (TypeError, ValueError):
+            pass
+    ramp = _number(declared.get("ramp_rate"))
+    if ramp is not None and actual.get("ramp_rate") is not None:
+        if abs(ramp - actual["ramp_rate"]) > 0.05:
+            fields.append("ramp rate")
+    return fields
+
+
+def scene_links(site: Site, entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Resolve each declared responder to its link record and level."""
+    links: list[dict[str, Any]] = []
+    controllers = entry["controllers"]
+    options_by_addr = entry.get("responder_options") or {}
+    for addr in entry["responders"]:
+        options = options_by_addr.get(addr, {})
+        record = None
+        group = None
+        for ctrl, ctrl_group in controllers:
+            record = site.edges.get((ctrl, addr, ctrl_group))
+            if record is not None:
+                group = ctrl_group
+                break
+        if group is None and controllers:
+            group = controllers[0][1]
+        actual = link_units(site, addr, record)
+        declared = {
+            key: options[key]
+            for key in ("on_level", "on_off", "ramp_rate", "group",
+                        "data_1", "data_2", "data_3")
+            if key in options
+        }
+        mismatches = _mismatches(declared, actual)
+        links.append(
+            {
+                "addr": addr,
+                "group": group,
+                "declared": declared,
+                "actual": actual,
+                "mismatch": bool(mismatches),
+                "mismatch_fields": mismatches,
+            }
+        )
+    return links
+
+
 def build_data(site: Site) -> dict[str, Any]:
     devices = site.devices
     modem = site.modem
@@ -445,6 +525,7 @@ def build_data(site: Site) -> dict[str, Any]:
                 "declared": True,
                 "controllers": [list(c) for c in entry["controllers"]],
                 "responders": entry["responders"],
+                "links": scene_links(site, entry),
                 "warnings": sorted(
                     warnings, key=lambda w: SEVERITY.get(w["severity"], 3)
                 ),
@@ -503,11 +584,30 @@ def build_data(site: Site) -> dict[str, Any]:
                 "declared": False,
                 "controllers": [[ctrl, group]],
                 "responders": sorted(responders),
+                "links": scene_links(
+                    site,
+                    {
+                        "controllers": [(ctrl, group)],
+                        "responders": sorted(responders),
+                        "responder_options": {},
+                    },
+                ),
                 "warnings": sorted(
                     warnings, key=lambda w: SEVERITY.get(w["severity"], 3)
                 ),
             }
         )
+
+    responder_sets: dict[tuple[str, ...], list[str]] = {}
+    for scene in scenes:
+        if scene["declared"] and scene["responders"]:
+            key = tuple(sorted(scene["responders"]))
+            responder_sets.setdefault(key, []).append(scene["id"])
+    for scene in scenes:
+        key = tuple(sorted(scene["responders"]))
+        scene["peers"] = [
+            sid for sid in responder_sets.get(key, []) if sid != scene["id"]
+        ]
 
     nodes: list[dict[str, Any]] = []
     for addr in sorted(set(devices) | set(phantoms) | {modem_addr}):
@@ -569,6 +669,7 @@ def build_data(site: Site) -> dict[str, Any]:
                 "kind": edge_kind(ctrl, resp, group, modem_addr),
                 "complete": rec is not None,
                 "data": list(rec["data"]) if rec else None,
+                "units": link_units(site, resp, rec),
             }
         )
 
@@ -584,6 +685,7 @@ def build_data(site: Site) -> dict[str, Any]:
                 "g": 1,
                 "kind": "pair",
                 "complete": state[0],
+                "units": None,
             }
         )
     edge_list = [
