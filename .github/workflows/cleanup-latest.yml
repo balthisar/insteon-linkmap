@@ -43,7 +43,7 @@ jobs:
             code=$(curl -sS -o /tmp/delete.out -w '%{http_code}' -X DELETE \
               -H "Authorization: Bearer ${GH_TOKEN}" \
               -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/${OWNER}/packages/container/${PACKAGE}/versions/${id}" \
+              "https://api.github.com/users/${OWNER}/packages/container/${PACKAGE}/versions/${id}" \
               2>/dev/null || true)
             echo "delete version ${id}: ${code}"
             if [ "$code" != "204" ]; then
