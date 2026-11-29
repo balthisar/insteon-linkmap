@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "insteon-linkmap"
-version = "0.2.0"
+version = "0.3.0"
 description = "Read-only web map of insteon-mqtt link databases and scenes"
 readme = "README.md"
 license = "CC0-1.0"
@@ -14,6 +14,7 @@ dependencies = [
   "fastapi>=0.115",
   "uvicorn[standard]>=0.30",
   "PyYAML>=6.0",
+  "paho-mqtt>=2.0",
 ]
 
 [project.optional-dependencies]

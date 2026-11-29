@@ -41,6 +41,18 @@
   #live.live::before { background: #16a34a; }
   #live.stale::before { background: #d97706; }
   #live.offline::before { background: #dc2626; }
+  #mqtt {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11px;
+    color: var(--muted); white-space: nowrap; cursor: default;
+  }
+  #mqtt::before {
+    content: ""; width: 7px; height: 7px; border-radius: 50%;
+    background: #9ca3af;
+  }
+  #mqtt.connected::before { background: #16a34a; }
+  #mqtt.connecting::before { background: #d97706; }
+  #mqtt.offline::before { background: #dc2626; }
+  #mqtt.off, #mqtt.disabled { display: none; }
   #search {
     margin-left: auto; width: 220px; padding: 6px 10px;
     border: 1px solid var(--line); border-radius: 8px; background: #fafafa;
@@ -155,6 +167,24 @@
   .pill.oneway { background: #e0f2fe; color: #075985; }
   .kv { display: grid; grid-template-columns: 90px 1fr; gap: 2px 8px; font-size: 12px; margin: 8px 0; }
   .kv div:nth-child(odd) { color: var(--muted); }
+  .live-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 8px; }
+  .live-pill {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: #eef2f7; color: #374151;
+  }
+  .live-pill.on { background: #dcfce7; color: #166534; }
+  .live-pill.off { background: #f3f4f6; color: #4b5563; }
+  .live-pill.alert { background: #fee2e2; color: #991b1b; }
+  .live-grid { display: grid; grid-template-columns: 90px 1fr; gap: 2px 8px; font-size: 12px; margin: 4px 0; }
+  .live-grid div:nth-child(odd) { color: var(--muted); }
+  .live-buttons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .live-btn {
+    min-width: 22px; text-align: center; font-size: 10px; padding: 1px 5px;
+    border-radius: 4px; background: #f3f4f6; color: #6b7280;
+    border: 1px solid var(--line);
+  }
+  .live-btn.on { background: #dcfce7; color: #166534; border-color: #86efac; }
+  .live-btn.alert { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
   .edge { fill: none; stroke: #c7c7c7; stroke-width: 1; }
   .edge.device { stroke: var(--device); opacity: .55; stroke-width: 1.2; }
   .edge.pair.complete { stroke: #c9c9c9; }
@@ -169,6 +199,12 @@
   }
   .node:hover text, .node.show text { opacity: 1; }
   .node.dim { opacity: .15; }
+  .live-badge { display: none; pointer-events: none; }
+  .node.has-live .live-badge { display: block; }
+  .live-dot { fill: #fff; stroke: #9ca3af; stroke-width: 1; }
+  .node.live-on .live-dot { fill: #16a34a; stroke: #14532d; }
+  .node.live-off .live-dot { fill: #d1d5db; stroke: #6b7280; }
+  .node.live-alert .live-dot { fill: #dc2626; stroke: #7f1d1d; }
   .node .halo, .node .halo2 { fill: none; stroke: transparent; }
   .node.ctrl .halo { stroke: var(--ctrl); stroke-width: 3; }
   .node.resp .halo { stroke: var(--resp); stroke-width: 2.5; }
@@ -257,6 +293,7 @@
   <div class="brand">Insteon link map</div>
   <div id="stats"></div>
   <span id="live" title="Connecting for live updates...">connecting</span>
+  <span id="mqtt" class="disabled" title="MQTT live state">mqtt</span>
   <input id="search" type="search" placeholder="Filter scenes...">
   <label class="toggle"><input type="checkbox" id="toggle-pair" checked> Pairing</label>
   <label class="toggle"><input type="checkbox" id="toggle-device" checked> Device links</label>
@@ -351,6 +388,7 @@ let panStart = null;
 let suppressClick = false;
 let liveFingerprint = "";
 let LABEL_BOX = {};
+let LIVE = {};
 
 function refreshDerived() {
   NODE = Object.fromEntries(DATA.nodes.map(n => [n.id, n]));
@@ -452,6 +490,9 @@ function buildGraph() {
     el("circle", {class: "halo2", r: 14}, group);
     el("circle", {class: "halo", r: 11}, group);
     const main = el("circle", {class: "main", r: node.family === "keypad" ? 8 : 7}, group);
+    const badge = el("g", {class: "live-badge", transform: "translate(9,-9)"}, group);
+    el("circle", {class: "live-dot", r: 3.2}, badge);
+    el("title", {class: "live-title"}, group);
     main.style.fill = COLORS[node.family] || COLORS.other;
     const mx = DATA.layout.modem[0], my = DATA.layout.modem[1];
     const dx = node.x - mx, dy = node.y - my;
@@ -988,6 +1029,8 @@ function showDevice(node) {
       (pairing && !pairing.complete ? ' <span class="pill warn">incomplete</span>' : "") +
     "</div><div>scenes</div><div>" + node.scenes + "</div>" +
     "<div>buttons</div><div>" + node.buttons + "</div></div>" +
+    '<div id="liveState">' +
+      (LIVE[node.id] ? liveBlock(LIVE[node.id]) : "") + "</div>" +
     (issues.length ? "<h3>Issues</h3>" + issues.map(issueBlock).join("") : "") +
     "<h3>Links to</h3>" +
     (controls.length
@@ -1276,6 +1319,102 @@ function fingerprint(data) {
                          data.scenes, data.device_issues || {}]);
 }
 
+function liveTime(value) {
+  const date = new Date(value * 1000);
+  if (!value || Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString([], {hour: "numeric", minute: "2-digit",
+                                      second: "2-digit"});
+}
+
+function liveEntryText(entry) {
+  if (!entry) return "";
+  if (entry.text) return entry.text;
+  if (entry.level != null) return entry.level + "/255";
+  return "";
+}
+
+function liveBlock(live) {
+  const summary = live.summary || {};
+  const cls = summary.alert ? "alert" :
+    summary.on === true ? "on" : summary.on === false ? "off" : "";
+  const text = summary.text ||
+    (summary.on === true ? "on" : summary.on === false ? "off" : "unknown");
+  const rows = [];
+  Object.entries(live.attrs || {}).forEach(([name, entry]) => {
+    if (name === "state") return;
+    const fields = Object.entries(entry.fields || {})
+      .map(([key, value]) => key + " " + value).join(" \u00b7 ");
+    const value = [liveEntryText(entry), fields].filter(Boolean).join(" \u00b7 ");
+    if (!value) return;
+    rows.push("<div>" + esc(name) + "</div><div>" + esc(value) + "</div>");
+  });
+  const buttons = Object.entries(live.buttons || {})
+    .sort((a, b) => Number(a[0]) - Number(b[0]));
+  const chips = buttons.map(([number, attrs]) => {
+    const state = attrs.state || {};
+    const chip = state.alert ? " alert" : state.on ? " on" : "";
+    return '<span class="live-btn' + chip + '" title="Button ' + esc(number) +
+      " \u00b7 " + esc(liveEntryText(state)) + '">' + esc(number) + "</span>";
+  }).join("");
+  return "<h3>Live state</h3>" +
+    '<div class="live-head"><span class="live-pill ' + cls + '">' + esc(text) +
+    "</span>" +
+    (live.updated
+      ? '<span class="sub">updated ' + esc(liveTime(live.updated)) + "</span>"
+      : "") + "</div>" +
+    (rows.length ? '<div class="live-grid">' + rows.join("") + "</div>" : "") +
+    (buttons.length ? '<div class="sub">Buttons</div><div class="live-buttons">' +
+      chips + "</div>" : "");
+}
+
+function updateLiveDetails() {
+  const holder = document.getElementById("liveState");
+  if (!holder) return;
+  const target = hashTarget();
+  if (target.type !== "device") { holder.innerHTML = ""; return; }
+  const live = LIVE[target.id];
+  holder.innerHTML = live ? liveBlock(live) : "";
+}
+
+function applyLive() {
+  document.querySelectorAll("#graph .node").forEach(group => {
+    const id = group.dataset.id;
+    const live = LIVE[id];
+    group.classList.remove("has-live", "live-on", "live-off", "live-alert");
+    const title = group.querySelector("title.live-title");
+    if (!title) return;
+    title.textContent = "";
+    if (!live) return;
+    group.classList.add("has-live");
+    const summary = live.summary || {};
+    if (summary.alert) group.classList.add("live-alert");
+    else if (summary.on === true) group.classList.add("live-on");
+    else if (summary.on === false) group.classList.add("live-off");
+    const text = summary.text ||
+      (summary.on === true ? "on" : summary.on === false ? "off" : "unknown");
+    title.textContent = nameOf(id) + " \u2014 " + text +
+      (live.updated ? " \u00b7 " + liveTime(live.updated) : "");
+  });
+  updateLiveDetails();
+}
+
+function mergeLive(states, snapshot) {
+  if (snapshot) LIVE = {};
+  Object.entries(states || {}).forEach(([addr, state]) => {
+    LIVE[addr] = state;
+  });
+  applyLive();
+}
+
+function setMqtt(status, detail) {
+  const badge = document.getElementById("mqtt");
+  badge.className = "mqtt " + status;
+  badge.textContent = status === "connected" ? "mqtt" :
+    status === "connecting" ? "mqtt\u2026" :
+    status === "offline" ? "mqtt off" : "mqtt";
+  badge.title = detail || "";
+}
+
 function updateStats() {
   document.getElementById("stats").textContent =
     DATA.meta.devices + " devices \u00b7 " + DATA.meta.links + " links \u00b7 " +
@@ -1311,6 +1450,8 @@ function applyState(next) {
     if (selection.type) setHash(location.pathname);
     showOverview();
   }
+
+  applyLive();
 
   // selectScene/selectDevice start a fit animation; keep the user's view.
   stopAnim();
@@ -1349,6 +1490,16 @@ function connectLive() {
       message = JSON.parse(event.data).error || message;
     } catch (err) { /* keep the generic message */ }
     setLive("stale", message + " Showing the last good snapshot.");
+  });
+  source.addEventListener("live", event => {
+    let payload;
+    try { payload = JSON.parse(event.data); } catch (err) { return; }
+    mergeLive(payload.states, payload.snapshot);
+  });
+  source.addEventListener("mqtt", event => {
+    let payload;
+    try { payload = JSON.parse(event.data); } catch (err) { return; }
+    setMqtt(payload.status, payload.detail);
   });
 }
 

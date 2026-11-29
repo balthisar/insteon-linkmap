@@ -8,9 +8,10 @@ required.
 
 ![Link map](docs/viewer.png)
 
-**v0.2.0** watches `config.yaml`, `scenes.yaml` and `data/*.json`, and pushes
-structural changes to the map over Server-Sent Events. Live MQTT state and
-curated commands are planned for later versions.
+**v0.3.0** watches `config.yaml`, `scenes.yaml` and `data/*.json`, pushes
+structural changes to the map over Server-Sent Events, and overlays live device
+state from the insteon-mqtt MQTT broker. Curated commands are planned for a
+later version.
 
 ## Quick start (local development)
 
@@ -98,6 +99,24 @@ a **Same responders** table with one column per scene. Rows whose levels or
 ramp rates differ are highlighted, and clicking a column heading switches to
 that scene.
 
+## Live device state (MQTT)
+
+If `config.yaml` has an `mqtt` section, the viewer subscribes read-only to the
+insteon-mqtt broker and overlays live state on the map:
+
+- A green dot means on, gray means off, red means an alert (wet/smoke), and no
+  dot means the device has not reported state.
+- The header `mqtt` badge shows the broker connection; hover it for the reason.
+- Device details show the current state, level, buttons and update time.
+- Standard `insteon/<address>/state` and `insteon/<address>/.../state` topics
+  are followed; custom per-device state topics are not.
+
+Connection settings come from `mqtt.broker`, `mqtt.port`, `mqtt.username`,
+`mqtt.password`, `mqtt.keep_alive` and the optional `mqtt.encryption` TLS
+block. Credentials are never sent to the browser. The broker connection opens
+when the first viewer connects and closes when the last one leaves; without an
+`mqtt` section the map works exactly as before.
+
 ## Security
 
 The server is read-only, but it exposes the device map. Access is limited by
@@ -122,9 +141,10 @@ TRUSTED_IPS=*                       # explicit, development only
 - `GET /` — the map.
 - `GET /api/state` — the same JSON the map is built from.
 - `GET /api/events` — Server-Sent Events. Sends the current snapshot as a
-  `state` event on connect, then a new `state` event after each change. A
-  `stale` event carries the read error while the last good snapshot stays in
-  place. Heartbeat comments keep the connection alive.
+  `state` event on connect, then a new `state` event after each structural
+  change. `live` events carry MQTT device state and `mqtt` events carry broker
+  status. A `stale` event carries a read error while the last good snapshot
+  stays in place. Heartbeat comments keep the connection alive.
 - `GET /healthz` — `ok` for health checks.
 
 Every request is subject to the IP check.
@@ -143,7 +163,7 @@ data.
 
 - v0.2 (shipped): watch `config.yaml`, `scenes.yaml` and `data/`; push
   structural changes over SSE.
-- v0.3: subscribe to MQTT state and update node badges live.
+- v0.3 (shipped): subscribe to MQTT state and update node badges live.
 - v0.4: curated command API (allowlisted device commands only; no raw
   publish, no file editing).
 - later: container image and compose example.

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.responses import (
@@ -18,8 +20,11 @@ from fastapi.responses import (
 
 from .config import ConfigError
 from .graph import build_data
+from .mqtt_state import MqttState
 from .site import Site, SiteError
 from .watch import LiveState
+
+logger = logging.getLogger(__name__)
 
 _TEMPLATE = Path(__file__).with_name("templates") / "viewer.html"
 
@@ -113,16 +118,47 @@ def create_app(config_root: str | Path | None = None) -> FastAPI:
     def api_state() -> JSONResponse:
         return JSONResponse(current_data())
 
+    def mqtt_state() -> MqttState:
+        state = getattr(app.state, "mqtt", None)
+        if state is None:
+            state = MqttState(config_root)
+            app.state.mqtt = state
+        return state
+
     @app.get("/api/events")
     async def api_events() -> StreamingResponse:
-        state = live_state()
+        live = live_state()
+        mqtt = mqtt_state()
 
-        async def events():
-            async for event in state.listen():
-                if event is None:
-                    yield ": ping\n\n"
-                else:
-                    yield "event: %s\ndata: %s\n\n" % (event.name, event.data)
+        async def events() -> AsyncIterator[str]:
+            queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=64)
+
+            async def pump(source) -> None:
+                try:
+                    async for event in source:
+                        await queue.put(event)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - keep the other source alive
+                    logger.exception("SSE source failed")
+
+            tasks = [
+                asyncio.create_task(pump(live.listen())),
+                asyncio.create_task(pump(mqtt.listen())),
+            ]
+            try:
+                while True:
+                    event = await queue.get()
+                    if event is None:
+                        yield ": ping\n\n"
+                    else:
+                        yield "event: %s\ndata: %s\n\n" % (
+                            event.name, event.data
+                        )
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
         return StreamingResponse(
             events(),

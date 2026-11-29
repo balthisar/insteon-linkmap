@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from insteon_linkmap.watch import Event
 from insteon_linkmap.web import create_app
 
 FIXTURE = Path(__file__).parent / "fixtures" / "site"
@@ -166,3 +167,37 @@ def test_events_config_error_is_503(tmp_path, monkeypatch):
     monkeypatch.setenv("TRUSTED_IPS", "*")
     client = TestClient(create_app(tmp_path))
     assert client.get("/api/events").status_code == 503
+
+
+def test_events_reports_mqtt_disabled(monkeypatch):
+    monkeypatch.setenv("TRUSTED_IPS", "*")
+    headers, body = _stream(create_app(FIXTURE), "/api/events",
+                            lambda b: b"event: mqtt" in b)
+    assert headers["content-type"].startswith("text/event-stream")
+    block = body.decode().split("event: mqtt", 1)[1]
+    payload = json.loads(block.split("data: ", 1)[1].split("\n\n", 1)[0])
+    assert payload["status"] == "off"
+
+
+class _MqttSource:
+    async def listen(self):
+        yield Event("live", json.dumps({
+            "states": {"11.11.11": {
+                "summary": {"on": True, "text": "on 65%", "alert": False},
+                "attrs": {}, "buttons": {}, "updated": 1.0,
+            }},
+            "snapshot": True,
+        }))
+        await asyncio.Event().wait()
+
+
+def test_events_merges_mqtt_live_states(monkeypatch):
+    monkeypatch.setenv("TRUSTED_IPS", "*")
+    app = create_app(FIXTURE)
+    app.state.mqtt = _MqttSource()
+    headers, body = _stream(app, "/api/events", lambda b: b"event: live" in b)
+    assert headers["content-type"].startswith("text/event-stream")
+    block = body.decode().split("event: live", 1)[1]
+    payload = json.loads(block.split("data: ", 1)[1].split("\n\n", 1)[0])
+    assert payload["snapshot"] is True
+    assert payload["states"]["11.11.11"]["summary"]["text"] == "on 65%"
