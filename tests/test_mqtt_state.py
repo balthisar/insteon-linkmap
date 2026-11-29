@@ -1,5 +1,6 @@
 import asyncio
 import json
+import pytest
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,12 @@ from insteon_linkmap.mqtt_state import (
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "site"
+
+
+@pytest.fixture(autouse=True)
+def clean_mqtt_environment(monkeypatch):
+    monkeypatch.delenv("MQTT_BROKER", raising=False)
+    monkeypatch.delenv("MQTT_PORT", raising=False)
 
 
 def _site_with_mqtt(tmp_path):
@@ -50,7 +57,7 @@ def test_payloads_parse_json_or_text():
 
 
 def test_broker_config():
-    assert broker_from_config({}) is None
+    assert broker_from_config({}, env={}) is None
     broker = broker_from_config({
         "mqtt": {
             "broker": "broker.local",
@@ -59,14 +66,39 @@ def test_broker_config():
             "password": "secret",
             "keep_alive": 15,
         }
-    })
+    }, env={})
     assert broker == Broker("broker.local", 1884, "user", "secret", 15, None)
     tls = broker_from_config({
         "mqtt": {"broker": "example", "encryption": {
             "enable": True, "ca_cert": "/ca.pem"}}
-    })
+    }, env={})
     assert tls is not None
     assert tls.tls == {"ca_certs": "/ca.pem"}
+
+
+def test_broker_env_overrides_and_can_enable():
+    config = {
+        "mqtt": {
+            "broker": "127.0.0.1",
+            "port": 1883,
+            "username": "user",
+            "password": "secret",
+        }
+    }
+    broker = broker_from_config(config, env={
+        "MQTT_BROKER": "10.0.0.10", "MQTT_PORT": "1884"})
+    assert broker == Broker("10.0.0.10", 1884, "user", "secret", 60, None)
+
+    # Without an mqtt section the feature stays disabled.
+    assert broker_from_config({}, env={"MQTT_BROKER": "broker.lan"}) is None
+
+    # An empty variable is not an override.
+    assert broker_from_config(config, env={"MQTT_BROKER": ""}).host == \
+        "127.0.0.1"
+
+    # MQTT_PORT overrides the port even when the host comes from config.
+    broker = broker_from_config(config, env={"MQTT_PORT": "1999"})
+    assert (broker.host, broker.port) == ("127.0.0.1", 1999)
 
 
 def test_dimmer_state_and_level():
@@ -212,6 +244,24 @@ def test_empty_payload_clears_state(tmp_path):
                     if data["states"].get("11.11.11", "missing") is None:
                         break
             assert state.states() == {}
+        finally:
+            await agen.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_mqtt_state_uses_environment_override(tmp_path, monkeypatch):
+    root = _site_with_mqtt(tmp_path)
+    monkeypatch.setenv("MQTT_BROKER", "broker.lan")
+    fake = FakeClient()
+
+    async def scenario():
+        state = MqttState(root, client_factory=lambda _broker: fake)
+        agen = state.listen()
+        try:
+            await agen.__anext__()
+            await agen.__anext__()
+            assert fake.connected_to == ("broker.lan", 1883, 60)
         finally:
             await agen.aclose()
 

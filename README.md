@@ -117,6 +117,18 @@ block. Credentials are never sent to the browser. The broker connection opens
 when the first viewer connects and closes when the last one leaves; without an
 `mqtt` section the map works exactly as before.
 
+When the viewer runs on a different machine from insteon-mqtt, override the
+address at startup:
+
+```bash
+CONFIG_ROOT=./sample-config MQTT_BROKER=192.168.1.10 \
+  .venv/bin/insteon-linkmap --host 127.0.0.1 --port 8080
+```
+
+`MQTT_BROKER` overrides `mqtt.broker`; `MQTT_PORT` optionally overrides
+`mqtt.port`. The other connection settings still come from `config.yaml`, and
+the variables are read at startup (restart after changing them).
+
 ## Security
 
 The server is read-only, but it exposes the device map. Access is limited by

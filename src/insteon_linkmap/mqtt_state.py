@@ -15,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
@@ -32,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 TOPIC_ROOT = "insteon"
 DEFAULT_PORT = 1883
+ENV_BROKER = "MQTT_BROKER"
+ENV_PORT = "MQTT_PORT"
 
 ON_VALUES = {"on", "open", "wet", "true", "1"}
 OFF_VALUES = {"off", "closed", "dry", "false", "0"}
@@ -53,16 +57,27 @@ class Broker:
     tls: dict[str, Any] | None = None
 
 
-def broker_from_config(raw_config: dict[str, Any]) -> Broker | None:
-    """Return the broker settings, or None when MQTT is not configured."""
+def broker_from_config(
+    raw_config: dict[str, Any],
+    env: Mapping[str, str] | None = None,
+) -> Broker | None:
+    """Return the broker settings, or None when MQTT is not configured.
+
+    ``MQTT_BROKER`` and ``MQTT_PORT`` override the values in ``config.yaml``,
+    which is useful when the viewer runs on a different machine from
+    insteon-mqtt.  An ``mqtt`` section is still required to enable MQTT.
+    """
+    env = os.environ if env is None else env
     section = raw_config.get("mqtt")
     if not isinstance(section, dict):
         return None
-    host = section.get("broker") or section.get("host")
+    value = env.get(ENV_BROKER) or section.get("broker") or section.get("host")
+    host = str(value).strip() if value else ""
     if not host:
         return None
+    port_value = env.get(ENV_PORT) or section.get("port", DEFAULT_PORT)
     try:
-        port = int(section.get("port", DEFAULT_PORT))
+        port = int(port_value)
     except (TypeError, ValueError):
         port = DEFAULT_PORT
     try:
