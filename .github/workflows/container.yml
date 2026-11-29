@@ -62,7 +62,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Diagnostic build
+        id: diagnostic
+        continue-on-error: true
+        run: docker build --progress=plain -t insteon-linkmap:diagnostic . 2>&1 | tee /tmp/docker-build.log
+
+      - name: Report diagnostic failure
+        if: steps.diagnostic.outcome == 'failure'
+        run: tail -60 /tmp/docker-build.log | sed 's/^/::error title=Docker build::/'
+
       - name: Build and push
+        if: steps.diagnostic.outcome == 'success'
         uses: docker/build-push-action@v6
         with:
           context: .
