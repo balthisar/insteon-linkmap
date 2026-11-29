@@ -36,11 +36,12 @@ def test_build_data_has_scenes_and_remote_issue():
     assert remote["one_way"] is True
     assert "33.33.33" in data["device_issues"]
     messages = [i["message"] for i in data["device_issues"]["33.33.33"]]
-    assert any("is a responder to Test [" in m for m in messages)
+    assert any("is a responder to Test Switch [" in m for m in messages)
     declared = next(s for s in data["scenes"] if s["label"] == "Test All")
     assert declared["warnings"] == []
     unmanaged = next(
         s for s in data["scenes"] if "22.22.22" in s["label"] and s["declared"] is False
     )
+    assert "Test Switch" in unmanaged["label"]
     kinds = {w["kind"] for w in unmanaged["warnings"]}
     assert "unexpected_responder" in kinds

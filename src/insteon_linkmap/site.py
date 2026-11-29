@@ -84,13 +84,6 @@ def normalize_addr(value: Any) -> str | None:
     return ".".join(text[i:i + 2] for i in range(0, 6, 2))
 
 
-def short_name(name: str) -> str:
-    """Drop repetitive switch suffixes for graph labels."""
-    text = re.sub(r"\s+(Light|Lights)\s+Switch", "", name, flags=re.I)
-    text = re.sub(r"\s+Switch\b", "", text, flags=re.I)
-    return text.strip()
-
-
 @dataclass
 class Site:
     """A read-only snapshot of config.yaml, scenes.yaml and data/*.json."""

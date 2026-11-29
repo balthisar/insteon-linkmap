@@ -7,7 +7,7 @@ import math
 import re
 from typing import Any
 
-from .site import COLOR, Site, short_name
+from .site import COLOR, Site
 
 VIEW = (0, 0, 940, 900)
 VIEW_W, VIEW_H = 940, 900
@@ -38,17 +38,13 @@ def display_name(site: Site, addr: str) -> str:
     return site.display_name(addr)
 
 
-def short(site: Site, addr: str) -> str:
-    return short_name(display_name(site, addr))
-
-
 def issue_label(site: Site, addr: str) -> str:
     """Name plus address for issues, because names can be reused."""
     if addr == site.modem_addr:
         return "modem [%s]" % addr
     name = site.names.get(addr)
     if name:
-        return "%s [%s]" % (short_name(name), addr)
+        return "%s [%s]" % (name, addr)
     data = site.devices.get(addr)
     desc = site.desc_of(data) if data else None
     return "%s [%s]" % (desc, addr) if desc else addr
@@ -90,11 +86,11 @@ def scene_label(site: Site, entry: dict[str, Any]) -> str:
         addr, group = ctrls[0]
         if addr == site.modem_addr:
             return "M%d" % group
-        return "%s button %d" % (short(site, addr), group)
+        return "%s button %d" % (display_name(site, addr), group)
     for addr, group in ctrls:
         if site.types.get(addr) in ("keypad_linc", "keypad_linc_sw") and group > 1:
-            return "%s button %d" % (short(site, addr), group)
-    bases = {short(site, addr).split(" (")[0] for addr, _ in ctrls}
+            return "%s button %d" % (display_name(site, addr), group)
+    bases = {display_name(site, addr) for addr, _ in ctrls}
     if len(bases) == 1:
         return bases.pop() + " 3-way"
     return "Multi-controller scene"
@@ -470,7 +466,7 @@ def build_data(site: Site) -> dict[str, Any]:
         if ctrl == modem_addr:
             label = "M%d [modem %s]" % (group, ctrl)
         else:
-            label = "%s [%s] button %d" % (short(site, ctrl), ctrl, group)
+            label = "%s [%s] button %d" % (display_name(site, ctrl), ctrl, group)
         label += " (unmanaged)"
         sid = slug(label)
         warnings = [

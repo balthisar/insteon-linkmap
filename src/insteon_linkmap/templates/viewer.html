@@ -49,8 +49,20 @@
   label.toggle { font-size: 12px; color: var(--muted); display: flex; gap: 4px; align-items: center; white-space: nowrap; }
   main {
     flex: 1; min-height: 0; display: grid;
-    grid-template-columns: 300px minmax(0, 1fr) 360px;
+    grid-template-columns:
+      var(--left-w, 300px) 6px minmax(0, 1fr) 6px var(--right-w, 360px);
   }
+  .splitter {
+    position: relative; background: var(--bg); cursor: col-resize;
+    touch-action: none;
+  }
+  .splitter::after {
+    content: ""; position: absolute; inset: 0 2px; border-radius: 2px;
+    background: var(--line); opacity: 0; transition: opacity .12s ease;
+  }
+  .splitter:hover::after, .splitter.dragging::after { opacity: 1; }
+  body.resizing, body.resizing #graph { cursor: col-resize; }
+  body.resizing * { user-select: none !important; }
   aside { background: var(--panel); overflow: auto; }
   #scenePanel { border-right: 1px solid var(--line); padding: 10px 10px 30px; }
   #details { border-left: 1px solid var(--line); padding: 16px 18px 40px; }
@@ -186,11 +198,11 @@
   .issue.warn summary { color: #92400e; }
   .issue .why { color: #374151; margin: 6px 0; }
   .issue h4 { margin: 8px 0 3px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-  .cmd { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; gap: 6px; align-items: start; margin: 3px 0; }
+  .cmd { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 6px; align-items: start; margin: 3px 0; }
   .cmd-body { min-width: 0; }
   .cmd-label { font-size: 10px; color: var(--muted); margin-bottom: 2px; }
   .cmd code { background: #f3f4f6; padding: 3px 6px; border-radius: 5px; font-size: 10.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .risk { font-size: 9px; text-transform: uppercase; padding: 1px 4px; border-radius: 4px; text-align: center; margin-top: 2px; }
+  .risk { font-size: 9px; text-transform: uppercase; padding: 1px 4px; border-radius: 4px; text-align: center; margin-top: 2px; white-space: nowrap; justify-self: start; }
   .risk.read { background: #e0f2fe; color: #075985; }
   .risk.write { background: #fef3c7; color: #92400e; }
   .risk.destructive { background: #fee2e2; color: #991b1b; }
@@ -222,6 +234,8 @@
   <aside id="scenePanel">
     <div id="sceneList"></div>
   </aside>
+  <div class="splitter" id="splitLeft" role="separator" aria-orientation="vertical"
+       aria-label="Resize scene list" tabindex="0"></div>
   <section id="canvasWrap">
     <svg id="graph"></svg>
     <div id="hint">hover for names · wheel to zoom · drag to pan</div>
@@ -233,6 +247,8 @@
       <button id="zoomFit" type="button" title="Fit all">Fit</button>
     </div>
   </section>
+  <div class="splitter" id="splitRight" role="separator" aria-orientation="vertical"
+       aria-label="Resize details" tabindex="0"></div>
   <aside id="details"></aside>
 </main>
 
@@ -301,6 +317,7 @@ let viewAnim = 0;
 let panStart = null;
 let suppressClick = false;
 let liveFingerprint = "";
+let LABEL_BOX = {};
 
 function refreshDerived() {
   NODE = Object.fromEntries(DATA.nodes.map(n => [n.id, n]));
@@ -348,18 +365,11 @@ function esc(value) {
     .replace(/"/g, "&quot;");
 }
 function nameOf(id) { return (NODE[id] && NODE[id].name) || id; }
-function canvasLabel(name) {
-  let text = name
-    .replace(/ (Light|Lights) Switch/i, "")
-    .replace(/ Switch$/i, "")
-    .replace(/ \(secondary, ([^)]+)\)/, " ($1)")
-    .replace(/ \(secondary\)/, " (2)");
-  return text.length > 18 ? text.slice(0, 17) + "\u2026" : text;
-}
 
 // ---------------------------------------------------------------- graph
 function buildGraph() {
   while (svg.firstChild) svg.removeChild(svg.firstChild);
+  LABEL_BOX = {};
   const defs = el("defs", {}, svg);
   const marker = el("marker", {id: "arrow", viewBox: "0 0 10 10", refX: "9",
     refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse"}, defs);
@@ -399,6 +409,7 @@ function buildGraph() {
     path.dataset.r = edge.r;
   });
 
+  const placed = [];
   DATA.nodes.forEach((node, index) => {
     const group = el("g", {class: "node pair-" + node.pairing +
       (node.phantom ? " phantom" : ""), transform:
@@ -427,41 +438,61 @@ function buildGraph() {
     }
     const text = el("text", {x: lx, y: ly, "text-anchor": anchor,
       "dominant-baseline": "middle"}, group);
-    text.textContent = canvasLabel(node.name);
+    text.textContent = node.name;
 
-    // Nudge the label off any other node's dot.  Labels are not clickable, but
-    // a label sitting on a neighbouring dot still reads as that dot's name.
+    // Place the full label clear of every node dot, every label already
+    // placed, and the canvas edge.
     const others = DATA.nodes.filter(o => o.id !== node.id);
-    const hitsNode = (x, y, a) => {
+    const boxAt = (x, y, a) => {
       text.setAttribute("x", x);
       text.setAttribute("y", y);
       text.setAttribute("text-anchor", a);
       const b = text.getBBox();
-      if (b.x < 4 || b.y < 4 || b.x + b.width > W - 4 ||
-          b.y + b.height > H - 4) {
-        return true;
-      }
-      return others.some(o => {
-        const ox = o.x - node.x, oy = o.y - node.y;
-        return ox > b.x - 14 && ox < b.x + b.width + 14 &&
-               oy > b.y - 14 && oy < b.y + b.height + 14;
-      });
+      return {x: node.x + b.x, y: node.y + b.y, w: b.width, h: b.height};
     };
-    if (hitsNode(lx, ly, anchor)) {
+    const overlaps = (a, b, gap) =>
+      a.x < b.x + b.w + gap && b.x < a.x + a.w + gap &&
+      a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+    const hits = (x, y, a) => {
+      const box = boxAt(x, y, a);
+      if (box.x < 4 || box.y < 4 || box.x + box.w > W - 4 ||
+          box.y + box.h > H - 4) return true;
+      if (placed.some(other => overlaps(box, other, 2))) return true;
+      return others.some(o =>
+        o.x + 10 > box.x && o.x - 10 < box.x + box.w &&
+        o.y + 10 > box.y && o.y - 10 < box.y + box.h);
+    };
+    if (hits(lx, ly, anchor)) {
       const candidates = [
         [0, 14, "middle"], [0, -14, "middle"],
         [16, 0, "start"], [-16, 0, "end"],
         [16, 14, "start"], [-16, 14, "end"],
         [16, -14, "start"], [-16, -14, "end"],
         [0, 26, "middle"], [0, -26, "middle"],
+        [28, 0, "start"], [-28, 0, "end"],
+        [28, 14, "start"], [-28, 14, "end"],
+        [28, -14, "start"], [-28, -14, "end"],
+        [0, 38, "middle"], [0, -38, "middle"],
       ];
       for (const [x, y, a] of candidates) {
-        if (!hitsNode(x, y, a)) { lx = x; ly = y; anchor = a; break; }
+        if (!hits(x, y, a)) { lx = x; ly = y; anchor = a; break; }
       }
-      text.setAttribute("x", lx);
-      text.setAttribute("y", ly);
-      text.setAttribute("text-anchor", anchor);
     }
+    let box = boxAt(lx, ly, anchor);
+    // Even when every candidate collided, keep the whole name on the canvas.
+    let shiftX = 0, shiftY = 0;
+    if (box.x < 4) shiftX = 4 - box.x;
+    else if (box.x + box.w > W - 4) shiftX = W - 4 - (box.x + box.w);
+    if (box.y < 4) shiftY = 4 - box.y;
+    else if (box.y + box.h > H - 4) shiftY = H - 4 - (box.y + box.h);
+    if (shiftX || shiftY) {
+      lx += shiftX; ly += shiftY; box = boxAt(lx, ly, anchor);
+    }
+    text.setAttribute("x", lx);
+    text.setAttribute("y", ly);
+    text.setAttribute("text-anchor", anchor);
+    placed.push(box);
+    LABEL_BOX[node.id] = box;
 
     group.addEventListener("click", event => {
       event.stopPropagation();
@@ -520,14 +551,19 @@ function zoomAt(point, factor) {
 function zoomCenter(factor) {
   zoomAt({x: view.x + view.w / 2, y: view.y + view.h / 2}, factor);
 }
+function clampView(value, size, start, span) {
+  if (size >= span) return start + (span - size) / 2;
+  return Math.max(start, Math.min(start + span - size, value));
+}
 function viewFor(ids) {
   const nodes = ids.map(id => NODE[id]).filter(Boolean);
   if (!nodes.length) return Object.assign({}, BASE_VIEW);
-  let x0 = Math.min(...nodes.map(n => n.x));
-  let x1 = Math.max(...nodes.map(n => n.x));
-  let y0 = Math.min(...nodes.map(n => n.y));
-  let y1 = Math.max(...nodes.map(n => n.y));
-  const pad = 60;
+  const labels = nodes.map(n => LABEL_BOX[n.id]).filter(Boolean);
+  let x0 = Math.min(...nodes.map(n => n.x), ...labels.map(b => b.x));
+  let x1 = Math.max(...nodes.map(n => n.x), ...labels.map(b => b.x + b.w));
+  let y0 = Math.min(...nodes.map(n => n.y), ...labels.map(b => b.y));
+  let y1 = Math.max(...nodes.map(n => n.y), ...labels.map(b => b.y + b.h));
+  const pad = 40;
   x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
   let w = x1 - x0, h = y1 - y0;
   const box = svg.getBoundingClientRect();
@@ -535,11 +571,15 @@ function viewFor(ids) {
   if (w / h < aspect) w = h * aspect;
   else h = w / aspect;
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  const minW = BASE_VIEW.w / 3;
+  const minW = BASE_VIEW.w / 2;  // never zoom in past 2x
   if (w < minW) { const k = minW / w; w *= k; h *= k; }
   const maxW = BASE_VIEW.w * 1.2;
   if (w > maxW) { const k = maxW / w; w *= k; h *= k; }
-  return {x: cx - w / 2, y: cy - h / 2, w: w, h: h};
+  return {
+    x: clampView(cx - w / 2, w, BASE_VIEW.x, BASE_VIEW.w),
+    y: clampView(cy - h / 2, h, BASE_VIEW.y, BASE_VIEW.h),
+    w: w, h: h,
+  };
 }
 function fitTo(ids) {
   if (!ids || !ids.length) { fitAll(); return; }
@@ -950,6 +990,116 @@ function applyToggles() {
 document.getElementById("toggle-pair").addEventListener("change", applyToggles);
 document.getElementById("toggle-device").addEventListener("change", applyToggles);
 document.getElementById("toggle-orphan").addEventListener("change", applyToggles);
+
+// ---------------------------------------------------------- sidebars
+const mainEl = document.querySelector("main");
+const splitLeft = document.getElementById("splitLeft");
+const splitRight = document.getElementById("splitRight");
+const SIDEBAR_KEY = "linkmap.sidebars";
+const SIDEBAR_MIN = 160;
+const CANVAS_MIN = 260;
+
+function readSidebars() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIDEBAR_KEY) || "null");
+    if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.right)) {
+      return {left: saved.left, right: saved.right};
+    }
+  } catch (err) { /* private mode */ }
+  return {left: 300, right: 360};
+}
+let sidebars = readSidebars();
+
+function clampSidebars() {
+  const track = Math.max(0, mainEl.clientWidth - 12);
+  const room = Math.max(SIDEBAR_MIN * 2, track - CANVAS_MIN);
+  if (sidebars.left + sidebars.right <= room) return;
+  const total = sidebars.left + sidebars.right || 1;
+  sidebars.left = Math.max(SIDEBAR_MIN, Math.round(sidebars.left / total * room));
+  sidebars.right = Math.max(SIDEBAR_MIN, room - sidebars.left);
+}
+
+function applySidebars() {
+  mainEl.style.setProperty("--left-w", sidebars.left + "px");
+  mainEl.style.setProperty("--right-w", sidebars.right + "px");
+  splitLeft.setAttribute("aria-valuenow", String(sidebars.left));
+  splitRight.setAttribute("aria-valuenow", String(sidebars.right));
+}
+
+function saveSidebars() {
+  try {
+    localStorage.setItem(SIDEBAR_KEY, JSON.stringify(sidebars));
+  } catch (err) { /* private mode */ }
+}
+
+function dragSidebar(which, event) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const start = Object.assign({}, sidebars);
+  const el = event.currentTarget;
+  el.classList.add("dragging");
+  document.body.classList.add("resizing");
+  const move = moveEvent => {
+    const dx = moveEvent.clientX - startX;
+    if (which === "left") {
+      const max = Math.max(SIDEBAR_MIN,
+        mainEl.clientWidth - 12 - sidebars.right - CANVAS_MIN);
+      sidebars.left = Math.max(SIDEBAR_MIN, Math.min(max, start.left + dx));
+    } else {
+      const max = Math.max(SIDEBAR_MIN,
+        mainEl.clientWidth - 12 - sidebars.left - CANVAS_MIN);
+      sidebars.right = Math.max(SIDEBAR_MIN, Math.min(max, start.right - dx));
+    }
+    applySidebars();
+  };
+  const stop = () => {
+    el.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
+    saveSidebars();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", stop);
+  window.addEventListener("pointercancel", stop);
+}
+
+function nudgeSidebar(which, key) {
+  const delta = key === "ArrowLeft" ? -16 : key === "ArrowRight" ? 16 : 0;
+  if (!delta) return;
+  if (which === "left") sidebars.left = Math.max(SIDEBAR_MIN, sidebars.left + delta);
+  else sidebars.right = Math.max(SIDEBAR_MIN, sidebars.right - delta);
+  clampSidebars();
+  applySidebars();
+  saveSidebars();
+}
+
+[splitLeft, splitRight].forEach((splitter, index) => {
+  const which = index === 0 ? "left" : "right";
+  splitter.addEventListener("pointerdown", event => dragSidebar(which, event));
+  splitter.addEventListener("keydown", event => {
+    if (!event.key.startsWith("Arrow")) return;
+    event.preventDefault();
+    nudgeSidebar(which, event.key);
+  });
+  splitter.addEventListener("dblclick", () => {
+    if (which === "left") sidebars.left = 300; else sidebars.right = 360;
+    clampSidebars();
+    applySidebars();
+    saveSidebars();
+  });
+});
+
+window.addEventListener("resize", () => {
+  clampSidebars();
+  applySidebars();
+});
+
+clampSidebars();
+applySidebars();
+
 search.addEventListener("input", renderSceneList);
 window.addEventListener("keydown", event => {
   if (!keyOverlay.classList.contains("hidden")) {
