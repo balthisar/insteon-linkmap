@@ -23,22 +23,34 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          token=$(curl -fsS -u "${GITHUB_ACTOR}:${GH_TOKEN}" \
-            "https://ghcr.io/token?service=ghcr.io&scope=repository:${IMAGE}:pull,push,delete" \
-            | jq -r .token)
-          code=$(curl -sS -o /tmp/delete.out -w '%{http_code}' -X DELETE \
-            -H "Authorization: Bearer ${token}" \
-            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://ghcr.io/v2/${IMAGE}/manifests/latest")
-          echo "registry delete status: ${code}"
-          cat /tmp/delete.out || true
-          if [ "${code}" = "404" ]; then
-            exit 0
-          fi
-          if [ "${code}" != "200" ] && [ "${code}" != "202" ]; then
-            echo "::error title=Registry deletion failed::status ${code}: $(cat /tmp/delete.out)"
+          url="https://api.github.com/users/${OWNER}/packages/container/${PACKAGE}/versions?per_page=100"
+          response=$(curl -sS -w '\n%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "$url")
+          code=$(echo "$response" | tail -1)
+          body=$(echo "$response" | sed '$d')
+          if [ "$code" != "200" ]; then
+            echo "::error title=Package version list failed::status ${code}: ${body}"
             exit 1
           fi
+          ids=$(echo "$body" | jq -r '.[] | select((.metadata.container.tags // []) | index("latest")) | .id')
+          if [ -z "$ids" ]; then
+            echo "No latest tag found."
+            exit 0
+          fi
+          for id in $ids; do
+            code=$(curl -sS -o /tmp/delete.out -w '%{http_code}' -X DELETE \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/${OWNER}/packages/container/${PACKAGE}/versions/${id}" \
+              2>/dev/null || true)
+            echo "delete version ${id}: ${code}"
+            if [ "$code" != "204" ]; then
+              echo "::error title=Package version delete failed::version ${id} status ${code}: $(cat /tmp/delete.out)"
+              exit 1
+            fi
+          done
 
       - name: Verify latest is gone
         run: |
