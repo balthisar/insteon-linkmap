@@ -1,0 +1,21 @@
+# Build context exclusions.  Keep real site data out of the image entirely.
+.git
+.github
+.venv
+venv
+.env
+.env.*
+sample-config
+dist
+build
+.pytest_cache
+.mypy_cache
+.ruff_cache
+__pycache__
+*.py[cod]
+.DS_Store
+HANDOFF.md
+docs
+tests
+compose.yaml
+tmp-e2e

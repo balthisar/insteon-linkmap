@@ -1,20 +1,177 @@
 # Insteon Link Map
 
-A web view of an [insteon-mqtt](https://github.com/TD22057/insteon-mqtt)
-configuration tree: device databases, controller/responder links, scenes, the
-issues the link map can detect, and live device state. It reads any directory
-that follows that layout — point it at one with `CONFIG_ROOT`; no insteon-mqtt
-installation is required. A small set of curated commands is available when
-explicitly enabled.
-
 ![Link map](docs/viewer.png)
 
-**v0.4.0** watches `config.yaml`, `scenes.yaml` and `data/*.json`, pushes
-structural changes to the map over Server-Sent Events, overlays live device
-state from the insteon-mqtt MQTT broker, and can send an allowlisted set of
-device/scene commands when `ENABLE_COMMANDS=1` is set.
+A web companion for [insteon-mqtt](https://github.com/TD22057/insteon-mqtt).
+It goes hand in hand with insteon-mqtt: it reads the same `config.yaml`,
+`scenes.yaml` and `data/*.json` tree, and subscribes to the same MQTT broker.
+It does not replace insteon-mqtt or change its files. Use it to inspect device
+databases, controller/responder links and scenes, see detected link issues,
+watch live device state, and — when explicitly enabled — send a small set of
+device and scene commands.
 
-## Quick start (local development)
+**v0.4.0** adds live MQTT state and opt-in device/scene controls. A
+multi-architecture container image is built automatically from this repository.
+
+## Run with Docker
+
+The image is published to GitHub Container Registry and built for both
+`linux/amd64` and `linux/arm64`:
+
+```text
+ghcr.io/balthisar/insteon-linkmap
+```
+
+You need:
+
+- Docker Engine or Docker Desktop with Compose v2
+- a running insteon-mqtt server and MQTT broker
+- the insteon-mqtt configuration tree (the directory containing `config.yaml`)
+
+### Quick start
+
+1. Put the configuration tree in `./sample-config/` (or change the volume in
+   the compose file). The directory is gitignored, so real installation data
+   is not committed:
+
+   ```text
+   sample-config/
+   ├── config.yaml
+   ├── scenes.yaml
+   └── data/
+       ├── <modem address>.json
+       └── <device address>.json
+   ```
+
+2. Create the environment file and edit it:
+
+   ```bash
+   cp .env.example .env
+   $EDITOR .env
+   ```
+
+   At minimum, set `TRUSTED_IPS` to the LAN/VPN network that should be allowed
+   to use the viewer, and `MQTT_BROKER` to the broker address as seen *from
+   inside the container* (`host.docker.internal` means the Docker host).
+
+3. Start it:
+
+   ```bash
+   docker compose up -d
+   ```
+
+4. Open `http://<docker-host>:8080/`.
+
+The viewer is read-only by default. The command controls are hidden unless
+`ENABLE_COMMANDS=1` is set in `.env`.
+
+### Sample compose file
+
+The repository's [`compose.yaml`](compose.yaml) is the same file shown here:
+
+```yaml
+services:
+  linkmap:
+    image: ghcr.io/balthisar/insteon-linkmap:latest
+    # build: .   # uncomment to build the image from this checkout
+    container_name: insteon-linkmap
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
+    environment:
+      CONFIG_ROOT: /config
+      HOST: 0.0.0.0
+      PORT: ${PORT:-8080}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Keep 127.0.0.1,::1 in TRUSTED_IPS so the container healthcheck works.
+      TRUSTED_IPS: ${TRUSTED_IPS:?Set TRUSTED_IPS in .env to your LAN/VPN CIDR(s)}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      MQTT_BROKER: ${MQTT_BROKER:-host.docker.internal}
+      MQTT_PORT: ${MQTT_PORT:-}
+      ENABLE_COMMANDS: ${ENABLE_COMMANDS:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./sample-config:/config:ro
+    user: "${PUID:-10001}:${PGID:-10001}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+```
+
+Compose loads `.env` automatically. `TRUSTED_IPS` is required by the compose
+file; if it is missing, `docker compose` stops with an explanatory error.
+
+The image runs as UID/GID `10001` by default. If your configuration files are
+not world-readable, set `PUID` and `PGID` in `.env` to `id -u` and `id -g` so
+the container can read them. The volume is mounted read-only; the app never
+writes to it.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CONFIG_ROOT` | `/config` | Directory containing `config.yaml` inside the container. |
+| `TRUSTED_IPS` | `127.0.0.1,::1` in the app | Comma-separated client IPs/CIDRs allowed to use the viewer. Keep `127.0.0.1,::1` for the healthcheck. |
+| `TRUSTED_PROXIES` | empty | Proxy IPs/CIDRs allowed to supply `X-Forwarded-For`. |
+| `MQTT_BROKER` | `mqtt.broker` | Broker host; overrides `config.yaml`. Compose defaults it to `host.docker.internal`. |
+| `MQTT_PORT` | `mqtt.port` | Broker port override. |
+| `ENABLE_COMMANDS` | unset | Set to `1` to enable the curated device/scene commands. |
+| `HOST` | `0.0.0.0` in the image | Bind address. |
+| `PORT` | `8080` | Bind and published port. |
+| `LOG_LEVEL` | `info` | Uvicorn log level. |
+| `CONFIG_FILE` | `config.yaml` | Config filename, relative to `CONFIG_ROOT`. |
+| `DATA_DIR` | `insteon.storage` | Data directory override, relative to `CONFIG_ROOT`. |
+| `SCENES_FILE` | `insteon.scenes` | Scenes file override, relative to `CONFIG_ROOT`. |
+
+`MQTT_BROKER` and `MQTT_PORT` are useful when the viewer runs on a different
+machine from insteon-mqtt. The broker must be reachable from the container;
+`host.docker.internal` is mapped to the Docker host by `extra_hosts`. If the
+broker is another container, use its service name and the same Docker network.
+A broker that listens only on the host's `127.0.0.1` is not reachable from the
+container; bind it to a host/LAN address or use host networking.
+
+If requests return 403, the browser's address does not match `TRUSTED_IPS`.
+Docker Desktop and reverse proxies can present a different source address than
+the browser's LAN address; add that network to `TRUSTED_IPS`, or set
+`TRUSTED_PROXIES` when running behind a proxy. Common Docker gateways are
+`192.168.65.0/24` on Docker Desktop and `172.17.0.0/16` on Linux.
+
+### Enabling commands
+
+Uncomment `ENABLE_COMMANDS=1` in `.env` and restart:
+
+```bash
+docker compose up -d
+```
+
+Read [Commands](#commands) and [Security](#security) first. Commands operate
+real devices; enable them only on a trusted network or VPN, and use broker ACLs
+that limit what the viewer's MQTT credentials may publish.
+
+### Updating
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+The GitHub Actions workflow runs the test suite on every push and pull
+request and publishes `latest`, `master`, version tags such as `0.4.0`, and
+short SHA tags. Pin a version in `compose.yaml` if you prefer controlled
+updates. After the first publish, make the GHCR package public in the
+repository's package settings if you want anonymous pulls; otherwise log in
+with `docker login ghcr.io` first.
+
+## Local development
+
+Requirements: Python 3.12+ and [uv](https://docs.astral.sh/uv/) (or a plain
+venv with pip).
 
 ```bash
 uv venv --python 3.12 .venv
@@ -24,14 +181,42 @@ CONFIG_ROOT=./sample-config \
   .venv/bin/insteon-linkmap --host 127.0.0.1 --port 8080
 ```
 
-Open <http://127.0.0.1:8080/>.
+`CONFIG_ROOT` is the directory containing `config.yaml`. The app never writes
+to it. Without MQTT configuration the map still works; live state and commands
+simply stay unavailable.
 
-`CONFIG_ROOT` is the directory containing `config.yaml`, and is also the base
-for the paths inside that file. `./sample-config/` is the local development
-location and is gitignored. Any directory works; `--config-root DIR` is the
-flag equivalent of the environment variable. The app never writes to the tree.
+Run the tests:
 
-### The configuration directory
+```bash
+.venv/bin/python -m pytest
+```
+
+Build a local image:
+
+```bash
+docker build --build-arg VERSION=dev -t insteon-linkmap:dev .
+```
+
+Run it:
+
+```bash
+docker run --rm -p 8080:8080 \
+  -v "$PWD/sample-config:/config:ro" \
+  --add-host=host.docker.internal:host-gateway \
+  -e TRUSTED_IPS=127.0.0.1,::1 \
+  -e MQTT_BROKER=host.docker.internal \
+  insteon-linkmap:dev
+```
+
+Add `-e ENABLE_COMMANDS=1` to try the command controls. The compose file has
+the same setup with the extra hardening options.
+
+## Reference
+
+### Configuration tree and paths
+
+`CONFIG_ROOT` is the directory containing `config.yaml`; it is also the base
+for the paths inside that file.
 
 ```text
 sample-config/
@@ -42,18 +227,8 @@ sample-config/
     └── <device address>.json
 ```
 
-`data/` must contain the modem database. `scenes.yaml` is optional. The JSON
-files are the device link databases; nothing else is read.
-
-### Container-style layout
-
-In production, mount the configuration directory at `/config`:
-
-```bash
-CONFIG_ROOT=/config .venv/bin/insteon-linkmap --host 0.0.0.0 --port 8080
-```
-
-## Path resolution
+`data/` must contain the modem database; `scenes.yaml` is optional. The app
+reads this tree and never writes to it.
 
 The app reads `insteon.storage` and `insteon.scenes` from `config.yaml`.
 Absolute paths beginning with `/config` are remapped under `CONFIG_ROOT`:
@@ -64,110 +239,87 @@ Absolute paths beginning with `/config` are remapped under `CONFIG_ROOT`:
 | `/config/data` | `./sample-config` | `./sample-config/data` |
 | `data` | `./sample-config` | `./sample-config/data` |
 
-Overrides for tests or unusual layouts:
+`CONFIG_FILE`, `DATA_DIR` and `SCENES_FILE` override the config filename,
+data directory and scenes file. All resolved paths must stay under
+`CONFIG_ROOT`.
 
-- `CONFIG_FILE` (default `config.yaml`)
-- `DATA_DIR` (overrides `insteon.storage`)
-- `SCENES_FILE` (overrides `insteon.scenes`)
+### Live updates
 
-All resolved paths must stay under `CONFIG_ROOT`.
+The page keeps itself current. The server polls `config.yaml`, `scenes.yaml`
+and `data/*.json` about once a second, debounces bursts, and pushes each new
+snapshot over Server-Sent Events. The map re-renders in place, keeping the
+viewport, hash-selected scene or device, and panel scroll positions.
 
-## Live updates
-
-The page keeps itself current: the server watches `config.yaml`, `scenes.yaml`
-and `data/*.json`, and pushes each new snapshot to connected browsers over
-Server-Sent Events. The map is re-rendered in place, keeping the viewport,
-selected scene or device, and panel scroll positions.
-
-- Changes are picked up within about a second; a burst of writes is debounced
-  so clients see finished files.
-- If a file is unreadable (mid-write, bad YAML), the header shows `stale` and
-  the last good map stays on screen until the files parse again.
-- Polling is used instead of platform notifications, so it also works on bind
-  mounts and network filesystems. The app still never writes to the tree.
+- A broken or half-written file shows `stale` in the header; the last good map
+  stays visible until the files parse again.
+- Polling is used instead of platform notifications, so bind mounts and
+  network filesystems work.
 - A disconnected browser reconnects and resyncs automatically.
+- The left and right panels are drag-resizable (arrow keys and double-click
+  reset), and their widths persist in localStorage.
 
-## Scene and link data
+### Scene and link data
 
-Selecting a scene shows each responder's on-level and ramp rate from its device
-database. Hover a value for the `scenes.yaml` value, the raw data bytes and a
-mismatch note; a declared value that disagrees with the database is shown in
-amber. Device details show the same for its incoming links and for each scene
-it responds to.
+Selecting a scene shows each responder's on-level and ramp rate from its
+device database. Hover a value for the `scenes.yaml` value, the raw data bytes
+and a mismatch note; a declared value that disagrees with the database is
+shown in amber. Device details show the same for incoming links and for each
+scene the device responds to.
 
-When two or more scenes declare the same responder set, their details include
-a **Same responders** table with one column per scene. Rows whose levels or
-ramp rates differ are highlighted, and clicking a column heading switches to
-that scene.
+When scenes declare the same responder set, their details include a **Same
+responders** table with one column per scene. Rows whose levels or ramp rates
+differ are highlighted, and clicking a column heading switches to that scene.
 
-## Live device state (MQTT)
+### Live device state (MQTT)
 
 If `config.yaml` has an `mqtt` section, the viewer subscribes read-only to the
 insteon-mqtt broker and overlays live state on the map:
 
-- A green dot means on, gray means off, red means an alert (wet/smoke), and no
-  dot means the device has not reported state.
-- The header `mqtt` badge shows the broker connection; hover it for the reason.
-- Device details show the current state, level, buttons and update time.
-- Standard `insteon/<address>/state` and `insteon/<address>/.../state` topics
+- a green dot means on, gray means off, red means an alert (wet/smoke), and no
+  dot means the device has not reported state;
+- the header `mqtt` badge shows broker status;
+- device details show the current state, level, buttons and update time;
+- standard `insteon/<address>/state` and `insteon/<address>/.../state` topics
   are followed; custom per-device state topics are not.
 
 Connection settings come from `mqtt.broker`, `mqtt.port`, `mqtt.username`,
 `mqtt.password`, `mqtt.keep_alive` and the optional `mqtt.encryption` TLS
 block. Credentials are never sent to the browser. The broker connection opens
-when the first viewer connects and closes when the last one leaves; without an
-`mqtt` section the map works exactly as before.
+when the first viewer connects and closes when the last one leaves. Use
+`MQTT_BROKER` / `MQTT_PORT` to override the address for a remote broker.
 
-When the viewer runs on a different machine from insteon-mqtt, override the
-address at startup:
+### Commands
 
-```bash
-CONFIG_ROOT=./sample-config MQTT_BROKER=192.168.1.10 \
-  .venv/bin/insteon-linkmap --host 127.0.0.1 --port 8080
-```
-
-`MQTT_BROKER` overrides `mqtt.broker`; `MQTT_PORT` optionally overrides
-`mqtt.port`. The other connection settings still come from `config.yaml`, and
-the variables are read at startup (restart after changing them).
-
-## Commands (opt-in)
-
-Start with `ENABLE_COMMANDS=1` to add controls to the viewer:
-
-```bash
-ENABLE_COMMANDS=1 CONFIG_ROOT=./sample-config \
-  .venv/bin/insteon-linkmap --host 127.0.0.1 --port 8080
-```
-
-The insteon-mqtt server and its MQTT broker must be running.
+Commands are opt-in (`ENABLE_COMMANDS=1`). The allowlist is deliberately
+small:
 
 - device load on/off and dimmer level (dimmers, switches, KeypadLinc loads,
-  FanLinc light, outlets and relays)
-- scene activate/deactivate through the scene's first controller
-- scene level test for device-controlled scenes (modem scenes are on/off only)
+  FanLinc light, outlets and relays);
+- scene activate/deactivate through the scene's first controller;
+- scene level test for device-controlled scenes (modem scenes are on/off
+  only).
 
 Commands are published to insteon-mqtt's command topic (`mqtt.cmd_topic`,
-default `insteon/command`) with the fixed reason `linkmap`. Progress and errors
-come back through the command session; only one command runs at a time. The
-viewer does not expose refresh, sync, database edits, scene-file edits, raw
-commands or firmware operations.
+default `insteon/command`) with the fixed reason `linkmap`. The viewer relays
+insteon-mqtt's `MESSAGE` / `ERROR` / `END` session replies and allows only one
+command at a time. It does not expose refresh, sync, database edits, scene-file
+edits, raw commands or firmware operations.
 
-Controls are hidden when `ENABLE_COMMANDS` is not set, and `POST /api/commands`
-returns 403. Commands require the MQTT connection to be up. Writes use the same
-client-IP allowlist as reads — enable them only on a trusted network/VPN, and
-use broker ACLs that limit what the viewer's MQTT credentials may publish.
+Controls are hidden when commands are disabled, and `POST /api/commands`
+returns 403. The MQTT connection must be up. Commands use the same client-IP
+allowlist as reads.
 
-## Security
+### Security
 
-The server is read-only unless `ENABLE_COMMANDS=1`; commands can switch
-devices and trigger scenes. Access to both reads and writes is limited by
-client IP:
+The viewer is read-only by default. Access to both reads and writes is limited
+by client IP:
 
 - `TRUSTED_IPS` — comma-separated IPs or CIDRs (default `127.0.0.1,::1`).
   Use a private/VPN address or a reverse proxy; never expose it publicly
-  without an additional access layer.
-- `TRUSTED_PROXIES` — optional proxy IPs/CIDRs. Only when the immediate peer
-  is trusted is the first `X-Forwarded-For` address considered.
+  without an additional access layer. Keep `127.0.0.1,::1` in the Docker setup
+  so the container healthcheck passes.
+- `TRUSTED_PROXIES` — optional proxy IPs/CIDRs. Only when the immediate peer is
+  trusted is the first `X-Forwarded-For` address considered.
 
 Examples:
 
@@ -177,16 +329,20 @@ TRUSTED_IPS=127.0.0.1,::1
 TRUSTED_IPS=*                       # explicit, development only
 ```
 
-## API
+With commands enabled, the app can switch loads and trigger scenes. Use a
+dedicated MQTT user/ACL for the viewer, keep `ENABLE_COMMANDS` off unless you
+need it, and enable it only on a trusted network or VPN.
+
+### API
 
 - `GET /` — the map.
-- `GET /api/state` — the same JSON the map is built from.
+- `GET /api/state` — the JSON the map is built from.
 - `GET /api/events` — Server-Sent Events. Sends the current snapshot as a
   `state` event on connect, then a new `state` event after each structural
-  change. `live` events carry MQTT device state and `mqtt` events carry broker
-  status. `command` events carry allowlisted command progress when enabled. A
-  `stale` event carries a read error while the last good snapshot stays in
-  place. Heartbeat comments keep the connection alive.
+  change. `live` events carry MQTT device state, `mqtt` events carry broker
+  status, and `command` events carry command progress. A `stale` event carries
+  a read error while the last good snapshot stays in place. Heartbeat comments
+  keep the connection alive.
 - `POST /api/commands` — allowlisted commands when `ENABLE_COMMANDS=1`; JSON
   body such as `{"action":"device.set","addr":"11.11.11","level":128}` or
   `{"action":"scene.on","scene":"test-all"}`. Returns 202 with a command id;
@@ -195,24 +351,11 @@ TRUSTED_IPS=*                       # explicit, development only
 
 Every request is subject to the IP check.
 
-## Tests
-
-```bash
-.venv/bin/python -m pytest
-```
-
-The suite is hermetic: it reads `tests/fixtures/site` and never touches
-`./sample-config/`. The fixtures are synthetic and contain no real installation
-data.
-
 ## Roadmap
 
-- v0.2 (shipped): watch `config.yaml`, `scenes.yaml` and `data/`; push
-  structural changes over SSE.
-- v0.3 (shipped): subscribe to MQTT state and update node badges live.
-- v0.4 (shipped): allowlisted device/scene commands, disabled by default.
-- later: maintenance tooling (link-database dry runs), container image and
-  compose example.
+- v0.1–v0.4 (shipped): link map, live structural updates, live MQTT state,
+  opt-in device/scene commands, container image and compose example.
+- Later: maintenance tooling (link-database dry runs) and further packaging.
 
 ## License
 
