@@ -11,7 +11,7 @@ RUN python -m pip install --no-cache-dir uv==0.13.8
 
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
-RUN uv build --wheel --outdir /dist \
+RUN uv build --wheel --out-dir /dist \
     && uv export --frozen --no-dev --no-emit-project \
         --output-file /dist/requirements.txt
 

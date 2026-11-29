@@ -65,7 +65,9 @@ jobs:
       - name: Diagnostic build
         id: diagnostic
         continue-on-error: true
-        run: docker buildx build --platform linux/amd64,linux/arm64 --progress=plain -t insteon-linkmap:diagnostic . 2>&1 | tee /tmp/docker-build.log
+        run: |
+          set -o pipefail
+          docker buildx build --platform linux/amd64,linux/arm64 --progress=plain -t insteon-linkmap:diagnostic . 2>&1 | tee /tmp/docker-build.log
 
       - name: Report diagnostic failure
         if: steps.diagnostic.outcome == 'failure'
