@@ -151,11 +151,9 @@ docker compose up -d
 
 The GitHub Actions workflow runs the test suite on every push and pull
 request. It publishes `beta`, `master`, `sha-…`, and full beta version tags
-such as `0.4.0-beta.1`. There is no stable release channel while the project
-is in beta; use `beta` or pin a version tag. (An early prototype image was left
-at the legacy `latest` tag and is no longer updated.) The GHCR package is
-public, so anonymous pulls work; log in with `docker login ghcr.io` if that
-changes.
+such as `0.4.0-beta.1`. There is no stable `latest` tag while the project is
+in beta; use `beta` or pin a version tag. The GHCR package is public, so
+anonymous pulls work; log in with `docker login ghcr.io` if that changes.
 
 ## Local development
 
