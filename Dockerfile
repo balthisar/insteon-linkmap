@@ -7,10 +7,13 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /build
-COPY pyproject.toml README.md LICENSE ./
+RUN python -m pip install --no-cache-dir uv==0.13.8
+
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
-RUN python -m pip install --no-cache-dir build \
-    && python -m build --wheel --outdir /dist
+RUN uv build --wheel --outdir /dist \
+    && uv export --frozen --no-dev --no-emit-project \
+        --output-file /dist/requirements.txt
 
 
 FROM python:3.12-slim-bookworm AS runtime
@@ -27,8 +30,8 @@ LABEL org.opencontainers.image.title="insteon-linkmap" \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 linkmap \
-    && useradd --uid 10001 --gid linkmap --no-create-home \
+    && groupadd --gid 1000 linkmap \
+    && useradd --uid 1000 --gid linkmap --no-create-home \
         --home-dir /app --shell /usr/sbin/nologin linkmap \
     && mkdir -p /app \
     && chown linkmap:linkmap /app
@@ -40,8 +43,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     LOG_LEVEL=info
 
-COPY --from=build /dist/*.whl /tmp/wheels/
-RUN python -m pip install --no-cache-dir /tmp/wheels/*.whl \
+COPY --from=build /dist/*.whl /dist/requirements.txt /tmp/wheels/
+RUN python -m pip install --no-cache-dir -r /tmp/wheels/requirements.txt \
+    && python -m pip install --no-cache-dir --no-deps /tmp/wheels/*.whl \
     && rm -rf /tmp/wheels
 
 WORKDIR /app

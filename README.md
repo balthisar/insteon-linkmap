@@ -15,11 +15,11 @@ multi-architecture container image is built automatically from this repository.
 
 ## Run with Docker
 
-The image is published to GitHub Container Registry and built for both
+The beta image is published to GitHub Container Registry and built for both
 `linux/amd64` and `linux/arm64`:
 
 ```text
-ghcr.io/balthisar/insteon-linkmap
+ghcr.io/balthisar/insteon-linkmap:beta
 ```
 
 You need:
@@ -50,9 +50,11 @@ You need:
    $EDITOR .env
    ```
 
-   At minimum, set `TRUSTED_IPS` to the LAN/VPN network that should be allowed
-   to use the viewer, and `MQTT_BROKER` to the broker address as seen *from
-   inside the container* (`host.docker.internal` means the Docker host).
+   Set `TRUSTED_IPS` to the LAN/VPN network that should be allowed to use the
+   viewer, and `MQTT_BROKER` to the broker address as seen *from inside the
+   container* (`host.docker.internal` means the Docker host). Without a `.env`,
+   the container trusts loopback only, which is enough for the healthcheck but
+   not for a browser on another machine.
 
 3. Start it:
 
@@ -72,7 +74,7 @@ The repository's [`compose.yaml`](compose.yaml) is the same file shown here:
 ```yaml
 services:
   linkmap:
-    image: ghcr.io/balthisar/insteon-linkmap:latest
+    image: ghcr.io/balthisar/insteon-linkmap:beta
     # build: .   # uncomment to build the image from this checkout
     container_name: insteon-linkmap
     restart: unless-stopped
@@ -85,7 +87,7 @@ services:
       PORT: ${PORT:-8080}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Keep 127.0.0.1,::1 in TRUSTED_IPS so the container healthcheck works.
-      TRUSTED_IPS: ${TRUSTED_IPS:?Set TRUSTED_IPS in .env to your LAN/VPN CIDR(s)}
+      TRUSTED_IPS: ${TRUSTED_IPS:-127.0.0.1,::1}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       MQTT_BROKER: ${MQTT_BROKER:-host.docker.internal}
       MQTT_PORT: ${MQTT_PORT:-}
@@ -94,7 +96,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./sample-config:/config:ro
-    user: "${PUID:-10001}:${PGID:-10001}"
+    user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     tmpfs:
       - /tmp
@@ -104,20 +106,18 @@ services:
       - ALL
 ```
 
-Compose loads `.env` automatically. `TRUSTED_IPS` is required by the compose
-file; if it is missing, `docker compose` stops with an explanatory error.
-
-The image runs as UID/GID `10001` by default. If your configuration files are
-not world-readable, set `PUID` and `PGID` in `.env` to `id -u` and `id -g` so
-the container can read them. The volume is mounted read-only; the app never
-writes to it.
+Compose loads `.env` automatically. `TRUSTED_IPS` defaults to loopback; set it
+in `.env` to the LAN/VPN network for browser access. The image runs as UID/GID
+`1000` by default (the compose file exposes `PUID`/`PGID` if your config files
+belong to another user; set them to `id -u` and `id -g`). The volume is mounted
+read-only; the app never writes to it.
 
 ### Environment variables
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `CONFIG_ROOT` | `/config` | Directory containing `config.yaml` inside the container. |
-| `TRUSTED_IPS` | `127.0.0.1,::1` in the app | Comma-separated client IPs/CIDRs allowed to use the viewer. Keep `127.0.0.1,::1` for the healthcheck. |
+| `TRUSTED_IPS` | `127.0.0.1,::1` | Comma-separated client IPs/CIDRs allowed to use the viewer. Keep `127.0.0.1,::1` for the healthcheck. |
 | `TRUSTED_PROXIES` | empty | Proxy IPs/CIDRs allowed to supply `X-Forwarded-For`. |
 | `MQTT_BROKER` | `mqtt.broker` | Broker host; overrides `config.yaml`. Compose defaults it to `host.docker.internal`. |
 | `MQTT_PORT` | `mqtt.port` | Broker port override. |
@@ -162,11 +162,11 @@ docker compose up -d
 ```
 
 The GitHub Actions workflow runs the test suite on every push and pull
-request and publishes `latest`, `master`, version tags such as `0.4.0`, and
-short SHA tags. Pin a version in `compose.yaml` if you prefer controlled
-updates. After the first publish, make the GHCR package public in the
-repository's package settings if you want anonymous pulls; otherwise log in
-with `docker login ghcr.io` first.
+request. It publishes `beta`, `master`, `sha-…`, and full beta version tags
+such as `0.4.0-beta.1`; there is no stable `latest` tag while the project is in
+beta. Pin a beta version in `compose.yaml` if you prefer controlled updates.
+The GHCR package is public, so anonymous pulls work; log in with
+`docker login ghcr.io` if that changes.
 
 ## Local development
 
@@ -174,12 +174,14 @@ Requirements: Python 3.12+ and [uv](https://docs.astral.sh/uv/) (or a plain
 venv with pip).
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+uv sync --frozen --python 3.12 --extra dev
 
 CONFIG_ROOT=./sample-config \
   .venv/bin/insteon-linkmap --host 127.0.0.1 --port 8080
 ```
+
+`uv.lock` pins the dependency graph used by both local development and the
+image build.
 
 `CONFIG_ROOT` is the directory containing `config.yaml`. The app never writes
 to it. Without MQTT configuration the map still works; live state and commands

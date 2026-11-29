@@ -1,6 +1,6 @@
 services:
   linkmap:
-    image: ghcr.io/balthisar/insteon-linkmap:latest
+    image: ghcr.io/balthisar/insteon-linkmap:beta
     # build: .   # uncomment to build the image from this checkout
     container_name: insteon-linkmap
     restart: unless-stopped
@@ -13,7 +13,7 @@ services:
       PORT: ${PORT:-8080}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Keep 127.0.0.1,::1 in TRUSTED_IPS so the container healthcheck works.
-      TRUSTED_IPS: ${TRUSTED_IPS:?Set TRUSTED_IPS in .env to your LAN/VPN CIDR(s)}
+      TRUSTED_IPS: ${TRUSTED_IPS:-127.0.0.1,::1}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       MQTT_BROKER: ${MQTT_BROKER:-host.docker.internal}
       MQTT_PORT: ${MQTT_PORT:-}
@@ -22,7 +22,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./sample-config:/config:ro
-    user: "${PUID:-10001}:${PGID:-10001}"
+    user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     tmpfs:
       - /tmp
