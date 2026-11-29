@@ -26,6 +26,7 @@ from typing import Any, AsyncIterator, Callable
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 
+from .commands import CommandSpec
 from .config import resolve_site
 from .site import normalize_addr
 from .watch import Event
@@ -34,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 TOPIC_ROOT = "insteon"
 DEFAULT_PORT = 1883
+COMMAND_TIMEOUT = 30.0
 ENV_BROKER = "MQTT_BROKER"
 ENV_PORT = "MQTT_PORT"
 
@@ -43,6 +45,18 @@ ALERT_VALUES = {"wet", "smoke", "co"}
 FAN_VALUES = {"low", "medium", "high"}
 
 ClientFactory = Callable[["Broker"], Any]
+
+
+class CommandBusy(RuntimeError):
+    """Another command is already in flight."""
+
+
+class CommandNotConnected(RuntimeError):
+    """The MQTT command channel is not connected."""
+
+
+class CommandPublishError(RuntimeError):
+    """The command could not be sent to the broker."""
 
 
 @dataclass(frozen=True)
@@ -328,6 +342,13 @@ class MqttState:
         self._listeners: set[asyncio.Queue[Event]] = set()
         self._status = "off" if self._broker is None else "connecting"
         self._detail = "" if self._broker is not None else "MQTT is not configured"
+        mqtt_config = paths.raw_config.get("mqtt")
+        self._command_topic = "insteon/command"
+        if isinstance(mqtt_config, dict):
+            configured = mqtt_config.get("cmd_topic")
+            if configured:
+                self._command_topic = str(configured).strip("/")
+        self._active: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------
     async def listen(self) -> AsyncIterator[Event]:
@@ -353,6 +374,71 @@ class MqttState:
             addr: device_payload(entries)
             for addr, entries in self._entries.items()
         }
+
+    @property
+    def connected(self) -> bool:
+        return (
+            self._status == "connected"
+            and self._client is not None
+            and bool(self._client.is_connected())
+        )
+
+    @property
+    def busy(self) -> bool:
+        return self._active is not None
+
+    async def execute(self, spec: CommandSpec, client_token: str = "") -> str:
+        """Publish one allowlisted command and track its session replies."""
+        if self._active is not None:
+            raise CommandBusy("another command is still running")
+        client = self._client
+        if client is None or self._status != "connected" or not client.is_connected():
+            raise CommandNotConnected("MQTT is not connected")
+        command_id = uuid.uuid4().hex
+        topic = "%s/%s" % (self._command_topic, spec.target)
+        reply_topic = "%s/session/%s" % (topic, command_id)
+        needs_subscription = not reply_topic.startswith(TOPIC_ROOT + "/")
+        if needs_subscription:
+            try:
+                result, _mid = client.subscribe(reply_topic, qos=2)
+            except Exception as exc:  # noqa: BLE001
+                raise CommandPublishError(
+                    "unable to subscribe to the command reply") from exc
+            if result != mqtt.MQTT_ERR_SUCCESS:
+                raise CommandPublishError(
+                    "unable to subscribe to the command reply")
+
+        self._active = {
+            "id": command_id,
+            "client": client_token,
+            "reply": reply_topic,
+            "subscribed": needs_subscription,
+            "timeout": None,
+        }
+        payload = dict(spec.payload)
+        payload["session"] = command_id
+        try:
+            info = client.publish(topic, json.dumps(payload), qos=2)
+        except Exception as exc:  # noqa: BLE001
+            self._finish_command()
+            raise CommandPublishError("unable to publish the command") from exc
+        if getattr(info, "rc", mqtt.MQTT_ERR_SUCCESS) != mqtt.MQTT_ERR_SUCCESS:
+            self._finish_command()
+            raise CommandPublishError("broker rejected the command")
+
+        loop = asyncio.get_running_loop()
+        self._active["timeout"] = loop.call_later(
+            COMMAND_TIMEOUT, self._expire, command_id
+        )
+        self._publish(Event("command", json.dumps({
+            "id": command_id,
+            "client": client_token,
+            "state": "sent",
+            "action": spec.action,
+            "target": spec.target,
+            "label": spec.label,
+        })))
+        return command_id
 
     # ------------------------------------------------------------------
     def _ensure_started(self) -> None:
@@ -384,6 +470,7 @@ class MqttState:
             self._set_status("offline", "Unable to start MQTT client: %s" % exc)
 
     def _stop(self) -> None:
+        self._finish_command()
         client, self._client = self._client, None
         self._loop = None
         if client is None:
@@ -429,9 +516,19 @@ class MqttState:
         value = getattr(reason_code, "value", reason_code)
         if value:
             detail = "Disconnected (%s)" % reason_code
-        self._post(lambda: self._set_status("offline", detail))
+        self._post(lambda: self._connection_lost(detail))
+
+    def _connection_lost(self, detail: str) -> None:
+        self._set_status("offline", detail)
+        self._fail_active("MQTT connection lost")
 
     def _on_message(self, _client, _userdata, message):
+        active = self._active
+        if active is not None and message.topic == active["reply"]:
+            command_id = active["id"]
+            payload = message.payload
+            self._post(lambda: self._handle_reply(command_id, payload))
+            return
         parsed = parse_topic(message.topic)
         if parsed is None:
             return
@@ -452,6 +549,69 @@ class MqttState:
             logger.debug("event loop closed before MQTT update", exc_info=True)
 
     # ------------------------------------------------------------------
+    def _handle_reply(self, command_id: str, payload: bytes) -> None:
+        active = self._active
+        if active is None or active["id"] != command_id:
+            return
+        try:
+            data = json.loads(payload.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return
+        reply_type = str(data.get("type", "")).upper()
+        value = data.get("data")
+        self._publish(Event("command", json.dumps({
+            "id": active["id"],
+            "client": active.get("client", ""),
+            "type": reply_type,
+            "data": value,
+        })))
+        if reply_type == "END":
+            self._finish_command()
+
+    def _expire(self, command_id: str) -> None:
+        active = self._active
+        if active is None or active["id"] != command_id:
+            return
+        self._publish(Event("command", json.dumps({
+            "id": command_id,
+            "client": active.get("client", ""),
+            "type": "ERROR",
+            "data": "Timed out waiting for insteon-mqtt",
+        })))
+        self._publish(Event("command", json.dumps({
+            "id": command_id,
+            "client": active.get("client", ""),
+            "type": "END",
+        })))
+        self._finish_command()
+
+    def _fail_active(self, reason: str) -> None:
+        active = self._active
+        if active is None:
+            return
+        for reply_type, value in (("ERROR", reason), ("END", None)):
+            self._publish(Event("command", json.dumps({
+                "id": active["id"],
+                "client": active.get("client", ""),
+                "type": reply_type,
+                "data": value,
+            })))
+        self._finish_command()
+
+    def _finish_command(self) -> None:
+        active, self._active = self._active, None
+        if active is None:
+            return
+        handle = active.get("timeout")
+        if handle is not None:
+            handle.cancel()
+        client = self._client
+        if client is not None and active.get("subscribed"):
+            try:
+                client.unsubscribe(active["reply"])
+            except Exception:  # noqa: BLE001
+                logger.debug("MQTT unsubscribe failed", exc_info=True)
+
     def _apply(self, addr: str, attribute: str, button: str | None,
                value: Any) -> None:
         entries = self._entries.setdefault(addr, {})

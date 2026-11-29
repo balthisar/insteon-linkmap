@@ -1,17 +1,18 @@
 # Insteon Link Map
 
-A read-only web view of an [insteon-mqtt](https://github.com/TD22057/insteon-mqtt)
-configuration tree: device databases, controller/responder links, scenes, and
-the issues the link map can detect. It reads any directory that follows that
-layout — point it at one with `CONFIG_ROOT`; no insteon-mqtt installation is
-required.
+A web view of an [insteon-mqtt](https://github.com/TD22057/insteon-mqtt)
+configuration tree: device databases, controller/responder links, scenes, the
+issues the link map can detect, and live device state. It reads any directory
+that follows that layout — point it at one with `CONFIG_ROOT`; no insteon-mqtt
+installation is required. A small set of curated commands is available when
+explicitly enabled.
 
 ![Link map](docs/viewer.png)
 
-**v0.3.0** watches `config.yaml`, `scenes.yaml` and `data/*.json`, pushes
-structural changes to the map over Server-Sent Events, and overlays live device
-state from the insteon-mqtt MQTT broker. Curated commands are planned for a
-later version.
+**v0.4.0** watches `config.yaml`, `scenes.yaml` and `data/*.json`, pushes
+structural changes to the map over Server-Sent Events, overlays live device
+state from the insteon-mqtt MQTT broker, and can send an allowlisted set of
+device/scene commands when `ENABLE_COMMANDS=1` is set.
 
 ## Quick start (local development)
 
@@ -129,9 +130,37 @@ CONFIG_ROOT=./sample-config MQTT_BROKER=192.168.1.10 \
 `mqtt.port`. The other connection settings still come from `config.yaml`, and
 the variables are read at startup (restart after changing them).
 
+## Commands (opt-in)
+
+Start with `ENABLE_COMMANDS=1` to add controls to the viewer:
+
+```bash
+ENABLE_COMMANDS=1 CONFIG_ROOT=./sample-config \
+  .venv/bin/insteon-linkmap --host 127.0.0.1 --port 8080
+```
+
+The insteon-mqtt server and its MQTT broker must be running.
+
+- device load on/off and dimmer level (dimmers, switches, KeypadLinc loads,
+  FanLinc light, outlets and relays)
+- scene activate/deactivate through the scene's first controller
+- scene level test for device-controlled scenes (modem scenes are on/off only)
+
+Commands are published to insteon-mqtt's command topic (`mqtt.cmd_topic`,
+default `insteon/command`) with the fixed reason `linkmap`. Progress and errors
+come back through the command session; only one command runs at a time. The
+viewer does not expose refresh, sync, database edits, scene-file edits, raw
+commands or firmware operations.
+
+Controls are hidden when `ENABLE_COMMANDS` is not set, and `POST /api/commands`
+returns 403. Commands require the MQTT connection to be up. Writes use the same
+client-IP allowlist as reads — enable them only on a trusted network/VPN, and
+use broker ACLs that limit what the viewer's MQTT credentials may publish.
+
 ## Security
 
-The server is read-only, but it exposes the device map. Access is limited by
+The server is read-only unless `ENABLE_COMMANDS=1`; commands can switch
+devices and trigger scenes. Access to both reads and writes is limited by
 client IP:
 
 - `TRUSTED_IPS` — comma-separated IPs or CIDRs (default `127.0.0.1,::1`).
@@ -155,8 +184,13 @@ TRUSTED_IPS=*                       # explicit, development only
 - `GET /api/events` — Server-Sent Events. Sends the current snapshot as a
   `state` event on connect, then a new `state` event after each structural
   change. `live` events carry MQTT device state and `mqtt` events carry broker
-  status. A `stale` event carries a read error while the last good snapshot
-  stays in place. Heartbeat comments keep the connection alive.
+  status. `command` events carry allowlisted command progress when enabled. A
+  `stale` event carries a read error while the last good snapshot stays in
+  place. Heartbeat comments keep the connection alive.
+- `POST /api/commands` — allowlisted commands when `ENABLE_COMMANDS=1`; JSON
+  body such as `{"action":"device.set","addr":"11.11.11","level":128}` or
+  `{"action":"scene.on","scene":"test-all"}`. Returns 202 with a command id;
+  progress arrives as `command` SSE events.
 - `GET /healthz` — `ok` for health checks.
 
 Every request is subject to the IP check.
@@ -176,9 +210,9 @@ data.
 - v0.2 (shipped): watch `config.yaml`, `scenes.yaml` and `data/`; push
   structural changes over SSE.
 - v0.3 (shipped): subscribe to MQTT state and update node badges live.
-- v0.4: curated command API (allowlisted device commands only; no raw
-  publish, no file editing).
-- later: container image and compose example.
+- v0.4 (shipped): allowlisted device/scene commands, disabled by default.
+- later: maintenance tooling (link-database dry runs), container image and
+  compose example.
 
 ## License
 

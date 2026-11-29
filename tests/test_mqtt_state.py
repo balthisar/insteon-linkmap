@@ -5,8 +5,10 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
+from insteon_linkmap.commands import CommandSpec
 from insteon_linkmap.mqtt_state import (
     Broker,
+    CommandBusy,
     MqttState,
     broker_from_config,
     device_payload,
@@ -160,6 +162,18 @@ class FakeClient:
 
     def subscribe(self, topic, qos=1):
         self.subscribed = (topic, qos)
+        return (0, 1)
+
+    def unsubscribe(self, topic):
+        self.unsubscribed = topic
+        return (0, 1)
+
+    def publish(self, topic, payload, qos=0):
+        self.published = (topic, payload, qos)
+        return SimpleNamespace(rc=0)
+
+    def is_connected(self):
+        return True
 
 
 def test_disabled_when_config_has_no_mqtt():
@@ -262,6 +276,108 @@ def test_mqtt_state_uses_environment_override(tmp_path, monkeypatch):
             await agen.__anext__()
             await agen.__anext__()
             assert fake.connected_to == ("broker.lan", 1883, 60)
+        finally:
+            await agen.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_command_publish_and_session_end(tmp_path):
+    root = _site_with_mqtt(tmp_path)
+    fake = FakeClient()
+
+    async def scenario():
+        state = MqttState(root, client_factory=lambda _broker: fake)
+        agen = state.listen()
+        try:
+            await agen.__anext__()
+            await agen.__anext__()
+            fake.on_connect(fake, None, None, 0, None)
+            await asyncio.sleep(0)
+
+            spec = CommandSpec(
+                "device.on", "11.11.11",
+                {"cmd": "on", "level": 255, "group": 1, "reason": "linkmap"},
+                "Turn on Test Dimmer",
+            )
+            command_id = await state.execute(spec, "client-1")
+            assert state.busy
+            with pytest.raises(CommandBusy):
+                await state.execute(spec, "client-1")
+
+            sent = None
+            for _ in range(5):
+                event = await asyncio.wait_for(agen.__anext__(), 2)
+                if event.name == "command":
+                    data = json.loads(event.data)
+                    if data.get("state") == "sent":
+                        sent = data
+                        break
+            assert sent is not None
+            assert sent["client"] == "client-1"
+            assert sent["label"] == "Turn on Test Dimmer"
+
+            topic, payload, qos = fake.published
+            assert topic == "insteon/command/11.11.11"
+            assert qos == 2
+            data = json.loads(payload)
+            assert data["session"] == command_id
+            assert data["reason"] == "linkmap"
+            assert data["cmd"] == "on"
+
+            reply_topic = topic + "/session/" + command_id
+            fake.on_message(fake, None, SimpleNamespace(
+                topic=reply_topic,
+                payload=b'{"type": "MESSAGE", "data": "working"}',
+            ))
+            fake.on_message(fake, None, SimpleNamespace(
+                topic=reply_topic, payload=b'{"type": "END", "data": null}',
+            ))
+            await asyncio.sleep(0)
+            replies = []
+            for _ in range(5):
+                event = await asyncio.wait_for(agen.__anext__(), 2)
+                if event.name == "command":
+                    replies.append(json.loads(event.data))
+                if any(r.get("type") == "END" for r in replies):
+                    break
+            assert any(r.get("type") == "MESSAGE" for r in replies)
+            assert any(r.get("type") == "END" for r in replies)
+            assert not state.busy
+        finally:
+            await agen.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_command_timeout_releases_lock(tmp_path):
+    root = _site_with_mqtt(tmp_path)
+    fake = FakeClient()
+
+    async def scenario():
+        state = MqttState(root, client_factory=lambda _broker: fake)
+        agen = state.listen()
+        try:
+            await agen.__anext__()
+            await agen.__anext__()
+            fake.on_connect(fake, None, None, 0, None)
+            await asyncio.sleep(0)
+            spec = CommandSpec(
+                "device.off", "11.11.11",
+                {"cmd": "off", "group": 1, "reason": "linkmap"},
+                "Turn off Test Dimmer",
+            )
+            command_id = await state.execute(spec, "client-2")
+            state._expire(command_id)
+            assert not state.busy
+            replies = []
+            for _ in range(5):
+                event = await asyncio.wait_for(agen.__anext__(), 2)
+                if event.name == "command":
+                    replies.append(json.loads(event.data))
+                if any(r.get("type") == "END" for r in replies):
+                    break
+            assert any(r.get("type") == "ERROR" for r in replies)
         finally:
             await agen.aclose()
 

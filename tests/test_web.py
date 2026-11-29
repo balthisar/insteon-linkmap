@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from insteon_linkmap.mqtt_state import CommandBusy, CommandNotConnected
 from insteon_linkmap.watch import Event
 from insteon_linkmap.web import create_app
 
@@ -201,3 +202,109 @@ def test_events_merges_mqtt_live_states(monkeypatch):
     payload = json.loads(block.split("data: ", 1)[1].split("\n\n", 1)[0])
     assert payload["snapshot"] is True
     assert payload["states"]["11.11.11"]["summary"]["text"] == "on 65%"
+
+
+class _FakeCommandMqtt:
+    def __init__(self):
+        self.calls = []
+        self.error = None
+
+    async def execute(self, spec, client=""):
+        if self.error is not None:
+            raise self.error
+        self.calls.append((spec, client))
+        return "command-1"
+
+
+def _command_app(monkeypatch):
+    monkeypatch.setenv("TRUSTED_IPS", "*")
+    monkeypatch.setenv("ENABLE_COMMANDS", "1")
+    app = create_app(FIXTURE)
+    fake = _FakeCommandMqtt()
+    app.state.mqtt = fake
+    return TestClient(app), fake
+
+
+def test_commands_disabled_by_default(monkeypatch):
+    monkeypatch.setenv("TRUSTED_IPS", "*")
+    monkeypatch.delenv("ENABLE_COMMANDS", raising=False)
+    client = TestClient(create_app(FIXTURE))
+    response = client.post("/api/commands", json={
+        "action": "device.on", "addr": "11.11.11"})
+    assert response.status_code == 403
+
+
+def test_command_device_on(monkeypatch):
+    client, fake = _command_app(monkeypatch)
+    response = client.post("/api/commands", json={
+        "action": "device.on", "addr": "11.11.11", "client": "c1"})
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["id"] == "command-1"
+    assert payload["client"] == "c1"
+    spec, token = fake.calls[0]
+    assert token == "c1"
+    assert spec.action == "device.on"
+    assert spec.target == "11.11.11"
+    assert spec.payload["reason"] == "linkmap"
+
+
+def test_command_scene_on(monkeypatch):
+    client, fake = _command_app(monkeypatch)
+    response = client.post("/api/commands", json={
+        "action": "scene.on", "scene": "test-all"})
+    assert response.status_code == 202
+    spec = fake.calls[0][0]
+    assert spec.target == "10.00.01"
+    assert spec.payload == {
+        "cmd": "scene", "is_on": True, "group": 10, "reason": "linkmap"}
+
+
+def test_command_rejects_non_load_and_modem_scene_level(monkeypatch):
+    client, _fake = _command_app(monkeypatch)
+    remote = client.post("/api/commands", json={
+        "action": "device.on", "addr": "33.33.33"})
+    assert remote.status_code == 400
+    scene_level = client.post("/api/commands", json={
+        "action": "scene.set", "scene": "test-all", "level": 100})
+    assert scene_level.status_code == 400
+    bad_level = client.post("/api/commands", json={
+        "action": "device.set", "addr": "11.11.11", "level": 300})
+    assert bad_level.status_code == 400
+
+
+def test_command_busy_and_offline(monkeypatch):
+    client, fake = _command_app(monkeypatch)
+    fake.error = CommandBusy("busy")
+    assert client.post("/api/commands", json={
+        "action": "device.on", "addr": "11.11.11"}).status_code == 409
+    fake.error = CommandNotConnected("offline")
+    assert client.post("/api/commands", json={
+        "action": "device.on", "addr": "11.11.11"}).status_code == 503
+
+
+def test_command_rejects_cross_origin(monkeypatch):
+    client, _fake = _command_app(monkeypatch)
+    response = client.post(
+        "/api/commands",
+        json={"action": "device.on", "addr": "11.11.11"},
+        headers={"Origin": "http://evil.example"},
+    )
+    assert response.status_code == 403
+    same = client.post(
+        "/api/commands",
+        json={"action": "device.on", "addr": "11.11.11"},
+        headers={"Origin": "http://testserver"},
+    )
+    assert same.status_code == 202
+
+
+def test_index_embeds_command_flag(monkeypatch):
+    monkeypatch.setenv("TRUSTED_IPS", "*")
+    monkeypatch.delenv("ENABLE_COMMANDS", raising=False)
+    text = TestClient(create_app(FIXTURE)).get("/").text
+    assert "__COMMANDS_ENABLED__" not in text
+    assert "let COMMANDS_ENABLED = false;" in text
+    monkeypatch.setenv("ENABLE_COMMANDS", "1")
+    text = TestClient(create_app(FIXTURE)).get("/").text
+    assert "let COMMANDS_ENABLED = true;" in text

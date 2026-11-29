@@ -1,4 +1,4 @@
-"""FastAPI application serving the read-only link map."""
+"""FastAPI application serving the link map and opt-in commands."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ import logging
 import os
 from pathlib import Path
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
@@ -18,9 +19,17 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
+from pydantic import BaseModel, Field
+
+from .commands import CommandError, build_device_command, build_scene_command
 from .config import ConfigError
 from .graph import build_data
-from .mqtt_state import MqttState
+from .mqtt_state import (
+    CommandBusy,
+    CommandNotConnected,
+    CommandPublishError,
+    MqttState,
+)
 from .site import Site, SiteError
 from .watch import LiveState
 
@@ -78,6 +87,39 @@ def _json_for_page(data: dict[str, Any]) -> str:
     return json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
 
 
+def commands_enabled() -> bool:
+    """Whether the write API is enabled for this process."""
+    value = os.environ.get("ENABLE_COMMANDS", "").strip().lower()
+    return value in ("1", "true", "yes", "on")
+
+
+def _same_origin(request: Request) -> bool:
+    """Reject cross-site browser requests to the write endpoint."""
+    fetch_site = request.headers.get("sec-fetch-site")
+    if fetch_site:
+        return fetch_site in ("same-origin", "none")
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    host = request.headers.get("host")
+    if not host:
+        return False
+    return urlsplit(origin).netloc == host
+
+
+class CommandRequest(BaseModel):
+    """Allowlisted command request from the viewer."""
+
+    action: str
+    addr: str | None = None
+    scene: str | None = None
+    level: int | None = None
+    client: str | None = Field(
+        default=None, max_length=80, pattern=r"^[A-Za-z0-9_-]*$")
+
+    model_config = {"extra": "forbid"}
+
+
 def create_app(config_root: str | Path | None = None) -> FastAPI:
     """Create the app for a site root (or ``CONFIG_ROOT``)."""
     app = FastAPI(title="Insteon link map", docs_url=None, redoc_url=None)
@@ -112,7 +154,11 @@ def create_app(config_root: str | Path | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
         data = current_data()
-        return HTMLResponse(template.replace("__DATA_JSON__", _json_for_page(data)))
+        page = template.replace("__DATA_JSON__", _json_for_page(data))
+        page = page.replace(
+            "__COMMANDS_ENABLED__", "true" if commands_enabled() else "false"
+        )
+        return HTMLResponse(page)
 
     @app.get("/api/state")
     def api_state() -> JSONResponse:
@@ -164,6 +210,81 @@ def create_app(config_root: str | Path | None = None) -> FastAPI:
             events(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/commands", status_code=202)
+    async def api_command(body: CommandRequest, request: Request) -> JSONResponse:
+        if not commands_enabled():
+            raise HTTPException(
+                403, "Commands are disabled (set ENABLE_COMMANDS=1)"
+            )
+        if not _same_origin(request):
+            raise HTTPException(403, "Cross-origin commands are not allowed")
+        content_type = request.headers.get("content-type", "")
+        if not content_type.startswith("application/json"):
+            raise HTTPException(415, "Commands require application/json")
+
+        site = Site.load(config_root)
+        action = body.action
+        try:
+            if action.startswith("device."):
+                if not body.addr:
+                    raise CommandError("addr is required")
+                spec = build_device_command(
+                    site, body.addr, action.split(".", 1)[1], body.level
+                )
+            elif action.startswith("scene."):
+                if not body.scene:
+                    raise CommandError("scene is required")
+                scenes = build_data(site)["scenes"]
+                scene = next(
+                    (item for item in scenes if item["id"] == body.scene), None
+                )
+                if scene is None:
+                    raise CommandError("unknown scene")
+                spec = build_scene_command(
+                    site, scene, action.split(".", 1)[1], body.level
+                )
+            else:
+                raise CommandError("unknown action")
+        except CommandError as exc:
+            logger.warning(
+                "command rejected action=%s ip=%s: %s",
+                action, _peer_ip(request) or "?", exc,
+            )
+            raise HTTPException(400, str(exc)) from exc
+
+        client_token = body.client or ""
+        try:
+            command_id = await mqtt_state().execute(spec, client_token)
+        except CommandBusy as exc:
+            logger.info("command busy ip=%s", _peer_ip(request) or "?")
+            raise HTTPException(409, "another command is still running") from exc
+        except CommandNotConnected as exc:
+            logger.warning("command offline ip=%s", _peer_ip(request) or "?")
+            raise HTTPException(503, "MQTT is not connected") from exc
+        except CommandPublishError as exc:
+            logger.warning(
+                "command publish failed ip=%s: %s",
+                _peer_ip(request) or "?", exc,
+            )
+            raise HTTPException(502, "the command could not be sent") from exc
+
+        logger.info(
+            "command %s id=%s client=%s target=%s ip=%s",
+            spec.action, command_id, client_token or "-", spec.target,
+            _peer_ip(request) or "?",
+        )
+        return JSONResponse(
+            {
+                "id": command_id,
+                "client": client_token,
+                "action": spec.action,
+                "target": spec.target,
+                "label": spec.label,
+                "status": "sent",
+            },
+            status_code=202,
         )
 
     @app.get("/healthz")

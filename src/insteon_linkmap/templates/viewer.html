@@ -185,6 +185,34 @@
   }
   .live-btn.on { background: #dcfce7; color: #166534; border-color: #86efac; }
   .live-btn.alert { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
+  .controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    margin: 8px 0 10px; padding: 8px; border: 1px solid var(--line);
+    border-radius: 8px; background: #fafafa;
+  }
+  .controls button {
+    border: 1px solid var(--line); background: #fff; border-radius: 6px;
+    padding: 4px 10px; font: inherit; cursor: pointer;
+  }
+  .controls button:hover:not(:disabled) { background: #f3f4f6; }
+  .controls button:disabled { opacity: .45; cursor: not-allowed; }
+  .controls input[type=range] { width: 110px; accent-color: #4C78A8; }
+  .controls input[type=range]:disabled { opacity: .45; }
+  .controls .pct {
+    min-width: 34px; text-align: right; font-size: 11px;
+    color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .controls .note { width: 100%; color: var(--muted); font-size: 10px; }
+  #toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    z-index: 80; max-width: min(560px, calc(100% - 40px));
+    background: #1f2937; color: #fff; border-radius: 10px;
+    padding: 9px 14px; font-size: 12px; line-height: 1.4;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, .25);
+  }
+  #toast.error { background: #991b1b; }
+  #toast.success { background: #166534; }
+  #toast.hidden { display: none; }
   .edge { fill: none; stroke: #c7c7c7; stroke-width: 1; }
   .edge.device { stroke: var(--device); opacity: .55; stroke-width: 1.2; }
   .edge.pair.complete { stroke: #c9c9c9; }
@@ -322,6 +350,8 @@
   <aside id="details"></aside>
 </main>
 
+<div id="toast" class="hidden" role="status" aria-live="polite"></div>
+
 <div id="keyOverlay" class="overlay hidden" role="dialog" aria-modal="true"
      aria-labelledby="keyTitle">
   <div class="key-card">
@@ -369,6 +399,7 @@
 
 <script>
 let DATA = __DATA_JSON__;
+let COMMANDS_ENABLED = __COMMANDS_ENABLED__;
 </script>
 <script>
 const NS = "http://www.w3.org/2000/svg";
@@ -389,6 +420,12 @@ let suppressClick = false;
 let liveFingerprint = "";
 let LABEL_BOX = {};
 let LIVE = {};
+let mqttConnected = false;
+let commandBusy = false;
+let activeClient = null;
+let commandTimer = 0;
+let toastTimer = 0;
+let commandFailed = false;
 
 function refreshDerived() {
   NODE = Object.fromEntries(DATA.nodes.map(n => [n.id, n]));
@@ -980,6 +1017,7 @@ function showScene(scene) {
     "<h2>" + esc(scene.label) + "</h2>" +
     '<div class="sub">' + scene.controllers.length + " controller(s) \u00b7 " +
     scene.responders.length + " responder(s)</div>" +
+    sceneControls(scene) +
     "<h3>Controllers</h3>" +
     scene.controllers.map(c => memberRow(c[0], ["controller"], c[1])).join("") +
     "<h3>Responders</h3>" + rows +
@@ -991,6 +1029,7 @@ function showScene(scene) {
       : "");
   bindMemberRows();
   bindCopy(details);
+  bindCommandControls(details, {scene: scene.id});
   details.querySelectorAll("[data-scene]").forEach(row => {
     row.addEventListener("click", event => {
       event.stopPropagation();
@@ -1029,6 +1068,7 @@ function showDevice(node) {
       (pairing && !pairing.complete ? ' <span class="pill warn">incomplete</span>' : "") +
     "</div><div>scenes</div><div>" + node.scenes + "</div>" +
     "<div>buttons</div><div>" + node.buttons + "</div></div>" +
+    deviceControls(node) +
     '<div id="liveState">' +
       (LIVE[node.id] ? liveBlock(LIVE[node.id]) : "") + "</div>" +
     (issues.length ? "<h3>Issues</h3>" + issues.map(issueBlock).join("") : "") +
@@ -1055,6 +1095,7 @@ function showDevice(node) {
 
   bindMemberRows();
   bindCopy(details);
+  bindCommandControls(details, {addr: node.id});
   details.querySelectorAll("[data-scene]").forEach(row => {
     row.addEventListener("click", event => {
       event.stopPropagation();
@@ -1333,6 +1374,140 @@ function liveEntryText(entry) {
   return "";
 }
 
+function showToast(text, kind, timeout) {
+  const toast = document.getElementById("toast");
+  if (!toast) return;
+  toast.textContent = text;
+  toast.className = kind || "";
+  clearTimeout(toastTimer);
+  if (timeout) {
+    toastTimer = setTimeout(() => toast.classList.add("hidden"), timeout);
+  }
+}
+
+function updateCommandButtons() {
+  const disabled = !COMMANDS_ENABLED || !mqttConnected || commandBusy;
+  document.querySelectorAll("[data-command]").forEach(button => {
+    button.disabled = disabled;
+    button.title = !mqttConnected ? "MQTT is not connected" :
+      commandBusy ? "A command is already running" : "";
+  });
+  document.querySelectorAll("[data-command-slider]").forEach(slider => {
+    slider.disabled = disabled;
+  });
+}
+
+function sendCommand(payload) {
+  if (!COMMANDS_ENABLED) return;
+  if (commandBusy) {
+    showToast("Another command is still running.", "error", 5000);
+    return;
+  }
+  if (!mqttConnected) {
+    showToast("MQTT is not connected.", "error", 5000);
+    return;
+  }
+  const token = (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : String(Date.now()) + "-" + Math.random().toString(16).slice(2);
+  activeClient = token;
+  commandBusy = true;
+  commandFailed = false;
+  updateCommandButtons();
+  showToast("Sending command\u2026", "info");
+  clearTimeout(commandTimer);
+  commandTimer = setTimeout(() => {
+    if (!commandBusy) return;
+    commandBusy = false;
+    activeClient = null;
+    updateCommandButtons();
+    showToast("No command reply; check the server log.", "error", 8000);
+  }, 35000);
+
+  fetch("/api/commands", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(Object.assign({client: token}, payload)),
+  }).then(async response => {
+    let data = {};
+    try { data = await response.json(); } catch (err) { /* no body */ }
+    if (response.ok) return;
+    const detail = typeof data.detail === "string"
+      ? data.detail : "Command rejected.";
+    throw new Error(detail);
+  }).catch(err => {
+    if (activeClient !== token) return;
+    commandBusy = false;
+    activeClient = null;
+    clearTimeout(commandTimer);
+    updateCommandButtons();
+    showToast(err.message || "Command failed.", "error", 8000);
+  });
+}
+
+function sceneControls(scene) {
+  const control = scene.control || {};
+  if (!COMMANDS_ENABLED || !control.activate) return "";
+  const level = control.level
+    ? '<input type="range" data-command-slider min="0" max="100" value="100">' +
+      '<span class="pct">100%</span>' +
+      '<button type="button" data-command="scene.set">Set level</button>'
+    : "";
+  const note = control.level ? "" :
+    '<span class="note">Level testing is not available for this scene.</span>';
+  const via = scene.control.via ? nameOf(scene.control.via) : "";
+  return '<div class="controls" title="' +
+    esc(via ? "Commands are sent to " + via : "") + '">' +
+    '<button type="button" data-command="scene.on">Scene on</button>' +
+    '<button type="button" data-command="scene.off">Scene off</button>' +
+    level + note + "</div>";
+}
+
+function deviceControls(node) {
+  const control = node.control || {};
+  if (!COMMANDS_ENABLED || !control.on_off) return "";
+  const level = control.level
+    ? '<input type="range" data-command-slider min="0" max="100" value="100">' +
+      '<span class="pct">100%</span>' +
+      '<button type="button" data-command="device.set">Set level</button>'
+    : "";
+  return '<div class="controls">' +
+    '<button type="button" data-command="device.on">On</button>' +
+    '<button type="button" data-command="device.off">Off</button>' +
+    level +
+    '<span class="note">Direct load command; linked scenes are not ' +
+    "triggered.</span></div>";
+}
+
+function bindCommandControls(container, target) {
+  const slider = container.querySelector("[data-command-slider]");
+  const pct = container.querySelector(".pct");
+  if (slider) {
+    const update = () => {
+      if (pct) pct.textContent = slider.value + "%";
+    };
+    slider.addEventListener("input", update);
+    update();
+  }
+  container.querySelectorAll("[data-command]").forEach(button => {
+    button.addEventListener("click", event => {
+      event.stopPropagation();
+      const action = button.dataset.command;
+      let level;
+      if (action.endsWith(".set")) {
+        const percent = slider ? Number(slider.value) : 100;
+        level = Math.max(0, Math.min(255, Math.round(percent * 2.55)));
+      }
+      const payload = {action: action};
+      if (target.scene) payload.scene = target.scene;
+      else payload.addr = target.addr;
+      if (level !== undefined) payload.level = level;
+      sendCommand(payload);
+    });
+  });
+  updateCommandButtons();
+}
+
 function liveBlock(live) {
   const summary = live.summary || {};
   const cls = summary.alert ? "alert" :
@@ -1413,6 +1588,8 @@ function setMqtt(status, detail) {
     status === "connecting" ? "mqtt\u2026" :
     status === "offline" ? "mqtt off" : "mqtt";
   badge.title = detail || "";
+  mqttConnected = status === "connected";
+  updateCommandButtons();
 }
 
 function updateStats() {
@@ -1500,6 +1677,27 @@ function connectLive() {
     let payload;
     try { payload = JSON.parse(event.data); } catch (err) { return; }
     setMqtt(payload.status, payload.detail);
+  });
+  source.addEventListener("command", event => {
+    let payload;
+    try { payload = JSON.parse(event.data); } catch (err) { return; }
+    if (!activeClient || payload.client !== activeClient) return;
+    if (payload.state === "sent") {
+      if (payload.label) showToast(payload.label + "\u2026", "info");
+      return;
+    }
+    if (payload.type === "MESSAGE") {
+      showToast(payload.data || "Working\u2026", "info");
+    } else if (payload.type === "ERROR") {
+      commandFailed = true;
+      showToast(payload.data || "Command failed.", "error", 8000);
+    } else if (payload.type === "END") {
+      commandBusy = false;
+      activeClient = null;
+      clearTimeout(commandTimer);
+      updateCommandButtons();
+      if (!commandFailed) showToast("Command finished.", "success", 4000);
+    }
   });
 }
 

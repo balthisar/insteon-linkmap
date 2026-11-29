@@ -7,6 +7,7 @@ import math
 import re
 from typing import Any
 
+from .commands import device_control, scene_control
 from .linkdata import decode
 from .site import COLOR, Site
 
@@ -525,6 +526,7 @@ def build_data(site: Site) -> dict[str, Any]:
                 "declared": True,
                 "controllers": [list(c) for c in entry["controllers"]],
                 "responders": entry["responders"],
+                "control": scene_control(site, entry["controllers"]),
                 "links": scene_links(site, entry),
                 "warnings": sorted(
                     warnings, key=lambda w: SEVERITY.get(w["severity"], 3)
@@ -584,6 +586,7 @@ def build_data(site: Site) -> dict[str, Any]:
                 "declared": False,
                 "controllers": [[ctrl, group]],
                 "responders": sorted(responders),
+                "control": scene_control(site, [(ctrl, group)]),
                 "links": scene_links(
                     site,
                     {
@@ -654,6 +657,7 @@ def build_data(site: Site) -> dict[str, Any]:
                 "pairing": pairing,
                 "scenes": scene_count,
                 "buttons": buttons,
+                "control": device_control(site, addr),
                 "x": round(x, 1),
                 "y": round(y, 1),
             }
