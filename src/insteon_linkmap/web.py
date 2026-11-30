@@ -164,6 +164,34 @@ def create_app(config_root: str | Path | None = None) -> FastAPI:
     def api_state() -> JSONResponse:
         return JSONResponse(current_data())
 
+    @app.get("/api/homepage")
+    def api_homepage() -> JSONResponse:
+        """Compact status for Homepage's Custom API widget."""
+        data = current_data()
+        meta = data["meta"]
+        link_issues = sum(
+            len(issues) for issues in data.get("device_issues", {}).values()
+        )
+        scene_issues = sum(
+            1 for scene in data.get("scenes", []) if scene.get("warnings")
+        )
+        issues = link_issues + scene_issues
+        mqtt = getattr(app.state, "mqtt", None)
+        return JSONResponse(
+            {
+                "status": "issues" if issues else "ok",
+                "devices": meta["devices"],
+                "links": meta["links"],
+                "scenes": meta["scenes"],
+                "issues": issues,
+                "link_issues": link_issues,
+                "scene_issues": scene_issues,
+                "mqtt": mqtt.status if mqtt is not None else "idle",
+                "commands": "on" if commands_enabled() else "off",
+                "updated": meta["generated"],
+            }
+        )
+
     def mqtt_state() -> MqttState:
         state = getattr(app.state, "mqtt", None)
         if state is None:

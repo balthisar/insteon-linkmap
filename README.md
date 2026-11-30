@@ -155,6 +155,59 @@ such as `0.4.0-beta.1`. There is no stable `latest` tag while the project is
 in beta; use `beta` or pin a version tag. The GHCR package is public, so
 anonymous pulls work; log in with `docker login ghcr.io` if that changes.
 
+### Homepage labels
+
+There is no official Homepage widget for Insteon. Homepage can discover the
+container through Docker labels and display the compact status from
+`/api/homepage` with its Custom API widget. Add this to the `linkmap` service
+in `compose.yaml`:
+
+```yaml
+    labels:
+      - homepage.group=Insteon
+      - homepage.name=Insteon Link Map
+      - homepage.href=http://192.168.1.11:8080/
+      - homepage.description=Device links, scenes and link health
+      - homepage.widget.type=customapi
+      - homepage.widget.url=http://linkmap:8080/api/homepage
+      - homepage.widget.display=list
+      - homepage.widget.refreshInterval=30000
+      - homepage.widget.mappings[0].field=status
+      - homepage.widget.mappings[0].label=Status
+      - homepage.widget.mappings[1].field=devices
+      - homepage.widget.mappings[1].label=Devices
+      - homepage.widget.mappings[1].format=number
+      - homepage.widget.mappings[2].field=links
+      - homepage.widget.mappings[2].label=Links
+      - homepage.widget.mappings[2].format=number
+      - homepage.widget.mappings[3].field=scenes
+      - homepage.widget.mappings[3].label=Scenes
+      - homepage.widget.mappings[3].format=number
+      - homepage.widget.mappings[4].field=issues
+      - homepage.widget.mappings[4].label=Issues
+      - homepage.widget.mappings[4].format=number
+      - homepage.widget.mappings[5].field=updated
+      - homepage.widget.mappings[5].label=Updated
+      - homepage.widget.mappings[5].format=relativeDate
+```
+
+Replace the `href` with the address you use in a browser. The widget URL is
+called by the Homepage container, so it usually needs the Docker service name
+(`http://linkmap:8080`) or the host's LAN address; use a hostname/port that is
+reachable from Homepage. Homepage's Docker integration must be configured for
+label discovery.
+
+The request must pass the viewer's `TRUSTED_IPS` check. When Homepage runs in
+Docker, the source address is often a Docker bridge/gateway address rather
+than your LAN address, so add that network to `TRUSTED_IPS` if the widget gets
+403 responses. `display=list` is deliberate: Homepage's default block view
+only shows the first four mappings.
+
+The endpoint returns `status` (`ok` or `issues`), device/link/scene counts,
+issue counts, MQTT status, command state and the snapshot time. MQTT is `idle`
+until a browser viewer holds the live SSE connection open; it does not make
+Homepage open its own broker connection.
+
 ## Local development
 
 Requirements: Python 3.12+ and [uv](https://docs.astral.sh/uv/) (or a plain
@@ -326,6 +379,8 @@ need it, and enable it only on a trusted network or VPN.
 
 - `GET /` — the map.
 - `GET /api/state` — the JSON the map is built from.
+- `GET /api/homepage` — compact device/link/scene/issue/status JSON for
+  Homepage's Custom API widget (same `TRUSTED_IPS` check as every route).
 - `GET /api/events` — Server-Sent Events. Sends the current snapshot as a
   `state` event on connect, then a new `state` event after each structural
   change. `live` events carry MQTT device state, `mqtt` events carry broker

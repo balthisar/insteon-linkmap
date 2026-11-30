@@ -63,6 +63,9 @@
     flex: 1; min-height: 0; display: grid;
     grid-template-columns:
       var(--left-w, 300px) 6px minmax(0, 1fr) 6px var(--right-w, 360px);
+    /* Keep the SVG's aspect ratio from growing the row past the viewport. */
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
   }
   .splitter {
     position: relative; background: var(--bg); cursor: col-resize;
@@ -75,10 +78,10 @@
   .splitter:hover::after, .splitter.dragging::after { opacity: 1; }
   body.resizing, body.resizing #graph { cursor: col-resize; }
   body.resizing * { user-select: none !important; }
-  aside { background: var(--panel); overflow: auto; }
+  aside { background: var(--panel); overflow: auto; min-height: 0; }
   #scenePanel { border-right: 1px solid var(--line); padding: 10px 10px 30px; }
   #details { border-left: 1px solid var(--line); padding: 16px 18px 40px; }
-  #canvasWrap { position: relative; min-width: 0; }
+  #canvasWrap { position: relative; min-width: 0; min-height: 0; }
   svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; touch-action: none; }
   svg.panning { cursor: grabbing; }
   .node { cursor: pointer; }

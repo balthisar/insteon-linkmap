@@ -376,6 +376,11 @@ class MqttState:
         }
 
     @property
+    def status(self) -> str:
+        """Current broker status (off/connecting/connected/offline)."""
+        return self._status
+
+    @property
     def connected(self) -> bool:
         return (
             self._status == "connected"

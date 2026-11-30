@@ -33,6 +33,26 @@ def test_state_api(client):
     assert data["meta"]["modem"] == "10.00.01"
 
 
+def test_homepage_api(client):
+    state = client.get("/api/state").json()
+    response = client.get("/api/homepage")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    link_issues = sum(len(items) for items in state["device_issues"].values())
+    scene_issues = sum(1 for scene in state["scenes"] if scene["warnings"])
+    assert body["devices"] == state["meta"]["devices"]
+    assert body["links"] == state["meta"]["links"]
+    assert body["scenes"] == state["meta"]["scenes"]
+    assert body["link_issues"] == link_issues
+    assert body["scene_issues"] == scene_issues
+    assert body["issues"] == link_issues + scene_issues
+    assert body["status"] == ("issues" if body["issues"] else "ok")
+    assert body["mqtt"] == "idle"
+    assert body["commands"] == "off"
+    assert body["updated"] == state["meta"]["generated"]
+
+
 def test_index_embeds_data(client):
     response = client.get("/")
     assert response.status_code == 200
